@@ -136,7 +136,7 @@ fn receive(channel: &mut Session, path: &Path, replace: bool) -> io::Result<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::tests::pair;
+
     #[test]
     fn verified_and_no_clobber() {
         for (len, replace) in [(0, false), (CHUNK * 3 + 7, true), (1, false)] {
@@ -147,7 +147,7 @@ mod tests {
             if len > 0 {
                 fs::write(&dst, b"old").unwrap();
             }
-            let (mut a, mut b) = pair();
+            let (mut a, mut b) = crate::pair(Purpose::Upload);
             let sender = std::thread::spawn(move || send(&mut a, &src));
             let result = receive(&mut b, &dst, replace);
             drop(b);
@@ -169,7 +169,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let dst = dir.path().join("original");
             fs::write(&dst, b"old").unwrap();
-            let (mut a, mut b) = pair();
+            let (mut a, mut b) = crate::pair(Purpose::Upload);
             a.send(&size.to_be_bytes()).unwrap();
             a.send(b"x").unwrap();
             if size == 1 {

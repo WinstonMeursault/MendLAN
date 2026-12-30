@@ -65,9 +65,9 @@ pub fn request(mut channel: Session, hours: u16) -> io::Result<Report> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use std::net::{TcpListener, TcpStream};
+
     #[test]
     fn strict_requests() {
         for bad in [
@@ -79,14 +79,8 @@ pub(crate) mod tests {
             assert!(parse(bad.as_bytes()).is_err());
         }
     }
-    pub(crate) fn pair() -> (Session, Session) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let host = std::thread::spawn(move || {
-            Session::pair(listener.accept().unwrap().0, false, |_| true).unwrap()
-        });
-        let client = Session::pair(TcpStream::connect(addr).unwrap(), true, |_| true).unwrap();
-        (host.join().unwrap(), client)
+    fn pair() -> (Session, Session) {
+        crate::pair(mendlan::session::Purpose::Diagnostics)
     }
     #[test]
     fn disconnect_before_ack_is_not_success() {

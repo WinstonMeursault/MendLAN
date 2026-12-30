@@ -1,13 +1,15 @@
 mod diagnostics;
 mod files;
-use std::path::PathBuf;
 mod remote;
 
 use clap::{Parser, Subcommand};
+#[cfg(test)]
+use mendlan::session::Purpose;
 use mendlan::session::Session;
 use std::{
     io,
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    path::PathBuf,
     sync::mpsc,
     thread,
     time::Duration,
@@ -142,4 +144,40 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn pair(purpose: Purpose) -> (Session, Session) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let host = std::thread::spawn(move || {
+        Session::pair_for(listener.accept().unwrap().0, false, purpose, |_| true).unwrap()
+    });
+    let client =
+        Session::pair_for(TcpStream::connect(addr).unwrap(), true, purpose, |_| true).unwrap();
+    (host.join().unwrap(), client)
+}
+#[cfg(test)]
+mod approval_tests {
+    use mendlan::approval::{ApprovedCommand, propose};
+    #[test]
+    fn both_parties_must_confirm_the_same_line() {
+        for (owner, operator) in [(false, true), (true, false), (true, true)] {
+            let (mut host, mut client) = crate::pair(mendlan::session::Purpose::Command);
+            let text = "Write-Output '测试'";
+            let task = std::thread::spawn(move || {
+                ApprovedCommand::review(&mut host, |shown| owner && shown == text)
+            });
+            assert_eq!(
+                propose(&mut client, text, |shown| operator && shown == text).is_ok(),
+                owner && operator
+            );
+            drop(client);
+            let result = task.join().unwrap();
+            assert_eq!(result.is_ok(), owner && operator);
+            if let Ok(approved) = result {
+                assert_eq!(approved.into_line(), text);
+            }
+        }
+    }
 }
