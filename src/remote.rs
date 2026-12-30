@@ -39,6 +39,9 @@ pub fn serve(
     for chunk in bytes.chunks(CHUNK) {
         channel.send(chunk)?;
     }
+    if channel.receive()? != b"received" {
+        return Err(io::Error::other("missing delivery confirmation"));
+    }
     Ok(())
 }
 
@@ -56,7 +59,9 @@ pub fn request(mut channel: Session, hours: u16) -> io::Result<Report> {
         }
         data.extend(part);
     }
-    Ok(serde_json::from_slice(&data)?)
+    let report = serde_json::from_slice(&data)?;
+    channel.send(b"received")?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -82,6 +87,22 @@ mod tests {
         });
         let client = Session::pair(TcpStream::connect(addr).unwrap(), true, |_| true).unwrap();
         (host.join().unwrap(), client)
+    }
+    #[test]
+    fn disconnect_before_ack_is_not_success() {
+        let (host, mut client) = pair();
+        let task = std::thread::spawn(move || {
+            serve(host, |_| {
+                Ok(serde_json::from_str(
+                    r#"{"start":"s","end":"e","drivers":[],"events":[],"issues":[]}"#,
+                )?)
+            })
+        });
+        client.send(br#"{"version":1,"hours":1}"#).unwrap();
+        client.receive().unwrap();
+        client.receive().unwrap();
+        drop(client);
+        assert!(task.join().unwrap().is_err());
     }
     #[test]
     fn transfer() {

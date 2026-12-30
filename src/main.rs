@@ -4,7 +4,7 @@ mod remote;
 use clap::{Parser, Subcommand};
 use mendlan::session::Session;
 use std::{
-    io::{self, Read},
+    io,
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::mpsc,
     thread,
@@ -51,25 +51,25 @@ fn approve(code: &str) -> bool {
 
 fn attended(socket: TcpStream) -> io::Result<()> {
     let stop = socket.try_clone()?;
-    let mut peer = socket.try_clone()?;
+    let peer = socket.try_clone()?;
     let session = Session::pair(socket, false, approve)?;
     let (tx, rx) = mpsc::channel();
     eprintln!("Approved. Press Enter to cancel and close.");
-    let cancel = tx.clone();
+
     thread::spawn(move || {
         let _ = io::stdin().read_line(&mut String::new());
-        let _ = cancel.send(());
+        let _ = tx.send(());
         let _ = stop.shutdown(Shutdown::Both);
     });
     remote::serve(session, |hours| {
-        // After the one permitted request, further input or EOF ends the session.
-        thread::spawn(move || {
-            let _ = peer.read(&mut [0]);
-            let _ = tx.send(());
-            let _ = peer.shutdown(Shutdown::Both);
-        });
         eprintln!("Collecting system, drivers and System events ({hours} h).");
-        let result = diagnostics::collect_until(hours, || rx.try_recv().is_ok())?;
+        // Only peek while collecting: the protocol reader owns the delivery receipt.
+        peer.set_nonblocking(true)?;
+        let result = diagnostics::collect_until(hours, || {
+            rx.try_recv().is_ok()
+                || !matches!(peer.peek(&mut [0]),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+        })?;
+        peer.set_nonblocking(false)?;
         eprintln!("Sending one report. No local copy saved.");
         Ok(result)
     })
