@@ -1,0 +1,153 @@
+use snow::{Builder, HandshakeState, TransportState};
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+const PROTOCOL: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2s";
+pub struct Session {
+    socket: TcpStream,
+    cipher: TransportState,
+}
+
+fn invalid(e: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+}
+
+fn write_frame(socket: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+    socket.write_all(&u16::try_from(data.len()).map_err(invalid)?.to_be_bytes())?;
+    socket.write_all(data)
+}
+
+fn read_frame(socket: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize> {
+    let mut len = [0; 2];
+    socket.read_exact(&mut len)?;
+    let n = u16::from_be_bytes(len) as usize;
+    if n == 0 || n > buf.len() {
+        return Err(invalid("bad frame length"));
+    }
+    socket.read_exact(&mut buf[..n])?;
+    Ok(n)
+}
+
+fn handshake(socket: &mut TcpStream, state: &mut HandshakeState) -> io::Result<()> {
+    let mut buf = [0; 128];
+    while !state.is_handshake_finished() {
+        if state.is_my_turn() {
+            let n = state.write_message(&[], &mut buf).map_err(invalid)?;
+            write_frame(socket, &buf[..n])?;
+        } else {
+            let n = read_frame(socket, &mut buf)?;
+            state.read_message(&buf[..n], &mut []).map_err(invalid)?;
+        }
+    }
+    Ok(())
+}
+
+impl Session {
+    pub fn pair(
+        mut socket: TcpStream,
+        client: bool,
+        approve: impl FnOnce(&str) -> bool,
+    ) -> io::Result<Self> {
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let builder = Builder::new(PROTOCOL.parse().map_err(invalid)?)
+            .prologue(b"MendLAN/1")
+            .map_err(invalid)?;
+        let mut state = if client {
+            builder.build_initiator()
+        } else {
+            builder.build_responder()
+        }
+        .map_err(invalid)?;
+        handshake(&mut socket, &mut state)?;
+        // Authenticate this ephemeral channel by comparing the transcript on both screens.
+        let code = state.get_handshake_hash()[..10]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| format!("{:02X}{:02X}", b[0], b[1]))
+            .collect::<Vec<_>>()
+            .join("-");
+        if !approve(&code) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "pairing declined",
+            ));
+        }
+        socket.set_read_timeout(Some(Duration::from_secs(90)))?;
+        let mut session = Self {
+            socket,
+            cipher: state.into_transport_mode().map_err(invalid)?,
+        };
+        session.send(b"approved")?;
+        if session.receive()? != b"approved" {
+            return Err(invalid("peer approval missing"));
+        }
+        Ok(session)
+    }
+
+    pub fn send(&mut self, data: &[u8]) -> io::Result<()> {
+        let mut buf = vec![0; 65535];
+        let n = self.cipher.write_message(data, &mut buf).map_err(invalid)?;
+        write_frame(&mut self.socket, &buf[..n])
+    }
+
+    pub fn receive(&mut self) -> io::Result<Vec<u8>> {
+        let mut buf = vec![0; 65535];
+        let n = read_frame(&mut self.socket, &mut buf)?;
+        let mut plain = vec![0; n];
+        let size = self
+            .cipher
+            .read_message(&buf[..n], &mut plain)
+            .map_err(invalid)?;
+        plain.truncate(size);
+        Ok(plain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    #[test]
+    fn silent_peer_times_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut socket = listener.accept().unwrap().0;
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let err = read_frame(&mut socket, &mut [0; 32]).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+    }
+    #[test]
+    fn fresh_codes_and_refusal() {
+        let mut previous = String::new();
+        for accept in [true, true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let host = std::thread::spawn(move || {
+                let mut shown = String::new();
+                let pair = Session::pair(listener.accept().unwrap().0, false, |code| {
+                    shown = code.into();
+                    accept
+                });
+                assert_eq!(pair.is_ok(), accept);
+                shown
+            });
+            let mut shown = String::new();
+            let pair = Session::pair(TcpStream::connect(addr).unwrap(), true, |code| {
+                shown = code.into();
+                true
+            });
+            assert_eq!(pair.is_ok(), accept);
+            assert_eq!(shown, host.join().unwrap());
+            assert_ne!(previous, shown);
+            previous = shown;
+        }
+    }
+}
