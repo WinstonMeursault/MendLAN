@@ -8,6 +8,21 @@ fn field(data: &str, name: &str, delimiter: char) -> Option<String> {
         .map(|(_, v)| v.trim().trim_matches('"').into())
 }
 
+fn cpu_name(cpu: &str) -> String {
+    // ARM systems often expose the implementer and part instead of model name.
+    field(cpu, "model name", ':')
+        .or_else(|| field(cpu, "Processor", ':'))
+        .or_else(|| {
+            Some(format!(
+                "{} implementer {} part {}",
+                std::env::consts::ARCH,
+                field(cpu, "CPU implementer", ':')?,
+                field(cpu, "CPU part", ':')?
+            ))
+        })
+        .unwrap_or_else(|| std::env::consts::ARCH.into())
+}
+
 pub(super) fn system(p: &Probe) -> io::Result<System> {
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let cpu = fs::read_to_string("/proc/cpuinfo")?;
@@ -19,8 +34,9 @@ pub(super) fn system(p: &Probe) -> io::Result<System> {
             .trim()
             .into(),
         model: fs::read_to_string("/sys/class/dmi/id/product_name")
+            .or_else(|_| fs::read_to_string("/sys/firmware/devicetree/base/model"))
             .ok()
-            .map(|s| s.trim().into()),
+            .map(|s| s.trim_end_matches('\0').trim().into()),
         memory_bytes: field(&memory, "MemTotal", ':').and_then(|v| {
             v.split_whitespace()
                 .next()?
@@ -28,9 +44,7 @@ pub(super) fn system(p: &Probe) -> io::Result<System> {
                 .ok()?
                 .checked_mul(1024)
         }),
-        cpu: vec![Some(
-            field(&cpu, "model name", ':').unwrap_or_else(|| std::env::consts::ARCH.into()),
-        )],
+        cpu: vec![Some(cpu_name(&cpu))],
         gpu: pci
             .lines()
             .filter(|s| {
@@ -113,4 +127,16 @@ fn journal_time_and_message() {
     .unwrap();
     assert_eq!(event.time, "1970-01-01T00:00:01Z");
     assert_eq!(event.message, "测试");
+}
+
+#[cfg(test)]
+#[test]
+fn cpu_identity_uses_only_model_fields() {
+    assert_eq!(
+        cpu_name("model name : Test CPU\nSerial : private"),
+        "Test CPU"
+    );
+    let arm = cpu_name("processor : 0\nCPU implementer : 0x41\nCPU part : 0xd0c\nSerial : private");
+    assert!(arm.ends_with("implementer 0x41 part 0xd0c"));
+    assert_eq!(cpu_name("processor : 0"), std::env::consts::ARCH);
 }
