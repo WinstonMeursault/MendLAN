@@ -1,4 +1,6 @@
 mod diagnostics;
+mod files;
+use std::path::PathBuf;
 mod remote;
 
 use clap::{Parser, Subcommand};
@@ -12,7 +14,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "MendLAN | Attended, read-only LAN diagnostics")]
+#[command(version, about = "MendLAN | Attended LAN diagnostics and maintenance")]
 struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -20,6 +22,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Wait for an upload into this local path
+    Accept { address: SocketAddr, path: PathBuf },
+    /// Offer this local file for one download
+    Offer { address: SocketAddr, path: PathBuf },
+    /// Send this local file to an accepting peer
+    Upload { address: SocketAddr, path: PathBuf },
+    /// Save an offered file at this local path
+    Download { address: SocketAddr, path: PathBuf },
     /// Show the local build target
     Info,
     /// Collect a local Windows report
@@ -99,6 +109,10 @@ fn listen(address: SocketAddr) -> io::Result<TcpStream> {
 
 fn main() -> io::Result<()> {
     match Cli::parse().command {
+        Action::Accept { address, path } => files::run(address, &path, false, false)?,
+        Action::Offer { address, path } => files::run(address, &path, false, true)?,
+        Action::Upload { address, path } => files::run(address, &path, true, true)?,
+        Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Diagnose { hours } => println!("{}", diagnostics::collect(hours)?.json()),
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         Action::Serve { address } => {

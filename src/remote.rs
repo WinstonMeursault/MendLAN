@@ -65,7 +65,7 @@ pub fn request(mut channel: Session, hours: u16) -> io::Result<Report> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
     #[test]
@@ -79,7 +79,7 @@ mod tests {
             assert!(parse(bad.as_bytes()).is_err());
         }
     }
-    fn pair() -> (Session, Session) {
+    pub(crate) fn pair() -> (Session, Session) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let host = std::thread::spawn(move || {
