@@ -41,12 +41,19 @@ fn approve(code: &str) -> bool {
     eprintln!(
         "Compare BOTH screens: {code}\nWithin 60 seconds type YES only if all groups match. Any other input declines."
     );
+    confirm("YES")
+}
+
+fn confirm(required: &str) -> bool {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut answer = String::new();
-        let _ = tx.send(io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "YES");
+        if io::stdin().read_line(&mut answer).is_ok() {
+            let _ = tx.send(answer);
+        }
     });
-    rx.recv_timeout(Duration::from_secs(60)).unwrap_or(false)
+    rx.recv_timeout(Duration::from_secs(60))
+        .is_ok_and(|answer| answer.trim() == required)
 }
 
 fn attended(socket: TcpStream) -> io::Result<()> {
@@ -75,6 +82,21 @@ fn attended(socket: TcpStream) -> io::Result<()> {
     })
 }
 
+fn listen(address: SocketAddr) -> io::Result<TcpStream> {
+    if address.ip().is_unspecified() {
+        return Err(io::Error::other("specify one local IP address"));
+    }
+    let listener = TcpListener::bind(address)?;
+    eprintln!(
+        "Waiting on {} for one connection. Ctrl+C to exit.",
+        listener.local_addr()?
+    );
+    let (socket, peer) = listener.accept()?;
+    drop(listener);
+    eprintln!("Connected: {peer}");
+    Ok(socket)
+}
+
 fn main() -> io::Result<()> {
     match Cli::parse().command {
         Action::Diagnose { hours } => println!("{}", diagnostics::collect(hours)?.json()),
@@ -83,16 +105,8 @@ fn main() -> io::Result<()> {
             if !cfg!(windows) {
                 return Err(io::Error::other("serve requires Windows"));
             }
-            if address.ip().is_unspecified() {
-                return Err(io::Error::other("specify one local IP address"));
-            }
-            let listener = TcpListener::bind(address)?;
-            eprintln!(
-                "Waiting on {} for one connection. Ctrl+C to exit.",
-                listener.local_addr()?
-            );
-            let (socket, peer) = listener.accept()?;
-            drop(listener);
+            let socket = listen(address)?;
+            let peer = socket.peer_addr()?;
             eprintln!(
                 "Peer {peer} requests system and driver details and up to 30 days of System events. Messages may contain personal data. No cloud upload permission."
             );
