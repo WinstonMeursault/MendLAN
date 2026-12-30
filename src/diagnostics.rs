@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod unix;
+
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
@@ -62,23 +65,47 @@ pub fn collect_until(hours: u16, cancelled: impl Fn() -> bool) -> io::Result<Rep
             "hours must be 1..720",
         ));
     }
-    if !cfg!(windows) {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "collection requires Windows",
-        ));
+    let deadline = Instant::now() + Duration::from_secs(75);
+    #[cfg(unix)]
+    {
+        unix::collect(hours, deadline, &cancelled)
     }
+    #[cfg(windows)]
+    {
+        windows(hours, deadline, &cancelled)
+    }
+}
+
+#[cfg(windows)]
+fn windows(hours: u16, deadline: Instant, cancelled: &dyn Fn() -> bool) -> io::Result<Report> {
     let root =
         std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
     let ps = std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut child = Command::new(ps)
+    let mut command = Command::new(ps);
+    command
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             include_str!("collect.ps1"),
         ])
-        .env("MENDLAN_HOURS", hours.to_string())
+        .env("MENDLAN_HOURS", hours.to_string());
+    Ok(serde_json::from_slice(&capture(
+        &mut command,
+        deadline,
+        cancelled,
+    )?)?)
+}
+
+fn capture(
+    command: &mut Command,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Vec<u8>> {
+    if cancelled() || Instant::now() >= deadline {
+        return Err(io::Error::other("collection cancelled or timed out"));
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -89,9 +116,9 @@ pub fn collect_until(hours: u16, cancelled: impl Fn() -> bool) -> io::Result<Rep
         stdout.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
         io::Result::Ok(bytes)
     });
-    let start = Instant::now();
+
     let status = loop {
-        if cancelled() || start.elapsed() > Duration::from_secs(75) {
+        if cancelled() || Instant::now() >= deadline {
             let _ = child.kill();
             child.wait()?;
             return Err(io::Error::other("collection cancelled or timed out"));
@@ -105,11 +132,9 @@ pub fn collect_until(hours: u16, cancelled: impl Fn() -> bool) -> io::Result<Rep
         .join()
         .map_err(|_| io::Error::other("collector pipe failed"))??;
     if !status.success() || bytes.len() > 4 * 1024 * 1024 {
-        return Err(io::Error::other(
-            "Windows diagnostics failed or exceeded limit",
-        ));
+        return Err(io::Error::other("diagnostics failed or exceeded limit"));
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 #[cfg(test)]
 mod tests {
@@ -140,7 +165,6 @@ mod tests {
         assert_eq!(report.json()["restart_evidence"]["id"], 6008);
         assert_eq!(report.json()["events"][0]["message"], "异常重启");
     }
-    #[cfg(windows)]
     #[test]
     fn revoked_collection_returns_no_report() {
         let error = collect_until(1, || true).unwrap_err();
