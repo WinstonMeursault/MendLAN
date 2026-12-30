@@ -13,7 +13,7 @@ fn validate(text: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected one visible PowerShell line (ASCII or basic CJK, up to 1024 bytes)",
+            "expected one visible command line (ASCII or basic CJK, up to 1024 bytes)",
         ));
     }
     Ok(())

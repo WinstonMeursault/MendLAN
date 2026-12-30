@@ -26,7 +26,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Review one proposed PowerShell command locally (Windows)
+    /// Review one proposed command locally
     Maintain {
         address: SocketAddr,
         #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..=86400))]
@@ -35,7 +35,7 @@ enum Action {
         #[arg(long)]
         require_admin: bool,
     },
-    /// Propose one PowerShell command for approval on both screens
+    /// Propose one command for approval on both screens
     Exec { address: SocketAddr, line: String },
     /// Wait for an upload into this local path
     Accept { address: SocketAddr, path: PathBuf },
@@ -139,7 +139,7 @@ fn main() -> io::Result<()> {
                     "standard user"
                 }
             );
-            jobs::host(address, timeout)?;
+            jobs::host(address, timeout, admin)?;
         }
         Action::Exec { address, line } => std::process::exit(jobs::request(address, &line)?),
         Action::Accept { address, path } => files::run(address, &path, false, false)?,

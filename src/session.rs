@@ -19,7 +19,7 @@ impl Purpose {
             Self::Diagnostics => b"MendLAN/1",
             Self::Upload => b"MendLAN/2/upload",
             Self::Download => b"MendLAN/2/download",
-            Self::Command => b"MendLAN/2/command",
+            Self::Command => b"MendLAN/3/command",
         }
     }
 }
