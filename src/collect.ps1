@@ -23,8 +23,8 @@ try {
         Select-Object -First 512 @{n='name';e={$_.DeviceName}}, @{n='version';e={$_.DriverVersion}})
 } catch { $issues += 'drivers_unavailable' }
 
-function Read-Events($filter, $limit) {
-    try { Get-WinEvent -FilterHashtable $filter -MaxEvents $limit }
+function Read-Events($filter, $limit, [bool]$oldest = $false) {
+    try { Get-WinEvent -FilterHashtable $filter -MaxEvents $limit -Oldest:$oldest }
     catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }
 }
 try {
@@ -39,7 +39,8 @@ try {
         if ($before -lt $start) { $before = $start }
         if ($after -gt $end) { $after = $end }
         $rows += $marker
-        $rows += @(Read-Events @{LogName='System'; StartTime=$before; EndTime=$after} 100)
+        $rows += @(Read-Events @{LogName='System'; StartTime=$before; EndTime=$marker.TimeCreated} 50)
+        $rows += @(Read-Events @{LogName='System'; StartTime=$marker.TimeCreated; EndTime=$after} 50 $true)
     }
     $events = @($rows | Sort-Object RecordId -Unique | ForEach-Object {
         $msg = [string]$_.Message
