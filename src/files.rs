@@ -164,6 +164,20 @@ mod tests {
         }
     }
     #[test]
+    fn peer_cannot_select_a_path() {
+        let root = tempfile::tempdir().unwrap();
+        let allowed = root.path().join("incoming");
+        fs::create_dir(&allowed).unwrap();
+        let outside = root.path().join("outside");
+        fs::write(&outside, b"untouched").unwrap();
+        let (mut host, mut client) = crate::pair(Purpose::Upload);
+        client.send(br#"{"path":"../outside","size":1}"#).unwrap();
+        assert!(receive(&mut host, &allowed.join("local"), false).is_err());
+        assert_eq!(fs::read(outside).unwrap(), b"untouched");
+        assert_eq!(fs::read_dir(allowed).unwrap().count(), 0);
+    }
+
+    #[test]
     fn interrupted_or_corrupt_preserves_original() {
         for size in [2, 1, MAX + 1] {
             let dir = tempfile::tempdir().unwrap();

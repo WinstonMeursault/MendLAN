@@ -74,6 +74,7 @@ mod tests {
             r#"{"version":2,"hours":1}"#,
             r#"{"version":1,"hours":721}"#,
             r#"{"version":1,"hours":1,"command":"echo"}"#,
+            r#"{"version":1,"hours":1,"upload":"test"}"#,
             r#"{"version":1,"hours":0}"#,
         ] {
             assert!(parse(bad.as_bytes()).is_err());
