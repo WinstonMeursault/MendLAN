@@ -49,6 +49,9 @@ jobs:
       - run: cargo build --locked --release
       - run: python3 tests/loopback.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 4
+      - name: Verify Linux release across distributions
+        if: runner.os == 'Linux'
+        run: bash tests/distros.sh target/${{ matrix.target }}/release/mendlan
       - uses: actions/upload-artifact@v6
         if: github.event_name == 'push'
         with:
