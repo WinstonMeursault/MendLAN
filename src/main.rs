@@ -1,6 +1,7 @@
 mod diagnostics;
 mod files;
 mod jobs;
+mod privilege;
 mod remote;
 
 use clap::{Parser, Subcommand};
@@ -30,6 +31,9 @@ enum Action {
         address: SocketAddr,
         #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..=86400))]
         timeout: u64,
+        /// Refuse to listen without a locally elevated token
+        #[arg(long)]
+        require_admin: bool,
     },
     /// Propose one PowerShell command for approval on both screens
     Exec { address: SocketAddr, line: String },
@@ -120,7 +124,23 @@ fn listen(address: SocketAddr) -> io::Result<TcpStream> {
 
 fn main() -> io::Result<()> {
     match Cli::parse().command {
-        Action::Maintain { address, timeout } => jobs::host(address, timeout)?,
+        Action::Maintain {
+            address,
+            timeout,
+            require_admin,
+        } => {
+            let admin = privilege::elevated()?;
+            privilege::check(require_admin, admin)?;
+            eprintln!(
+                "Local privilege: {}",
+                if admin {
+                    "ADMINISTRATOR / ROOT"
+                } else {
+                    "standard user"
+                }
+            );
+            jobs::host(address, timeout)?;
+        }
         Action::Exec { address, line } => std::process::exit(jobs::request(address, &line)?),
         Action::Accept { address, path } => files::run(address, &path, false, false)?,
         Action::Offer { address, path } => files::run(address, &path, false, true)?,

@@ -78,17 +78,9 @@ pub fn collect_until(hours: u16, cancelled: impl Fn() -> bool) -> io::Result<Rep
 
 #[cfg(windows)]
 fn windows(hours: u16, deadline: Instant, cancelled: &dyn Fn() -> bool) -> io::Result<Report> {
-    let root =
-        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
-    let ps = std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut command = Command::new(ps);
+    let mut command = crate::privilege::powershell()?;
     command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("collect.ps1"),
-        ])
+        .arg(include_str!("collect.ps1"))
         .env("MENDLAN_HOURS", hours.to_string());
     Ok(serde_json::from_slice(&capture(
         &mut command,
