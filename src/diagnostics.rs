@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Read};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +52,10 @@ impl Report {
     }
 }
 pub fn collect(hours: u16) -> io::Result<Report> {
+    collect_until(hours, || false)
+}
+
+pub fn collect_until(hours: u16, cancelled: impl Fn() -> bool) -> io::Result<Report> {
     if !(1..=720).contains(&hours) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -62,20 +68,48 @@ pub fn collect(hours: u16) -> io::Result<Report> {
             "collection requires Windows",
         ));
     }
-    let output =
-        std::process::Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                include_str!("collect.ps1"),
-            ])
-            .env("MENDLAN_HOURS", hours.to_string())
-            .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other("Windows diagnostics failed"));
+    let root =
+        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
+    let ps = std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut child = Command::new(ps)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("collect.ps1"),
+        ])
+        .env("MENDLAN_HOURS", hours.to_string())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        io::Result::Ok(bytes)
+    });
+    let start = Instant::now();
+    let status = loop {
+        if cancelled() || start.elapsed() > Duration::from_secs(75) {
+            let _ = child.kill();
+            child.wait()?;
+            return Err(io::Error::other("collection cancelled or timed out"));
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let bytes = reader
+        .join()
+        .map_err(|_| io::Error::other("collector pipe failed"))??;
+    if !status.success() || bytes.len() > 4 * 1024 * 1024 {
+        return Err(io::Error::other(
+            "Windows diagnostics failed or exceeded limit",
+        ));
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    Ok(serde_json::from_slice(&bytes)?)
 }
 #[cfg(test)]
 mod tests {
@@ -105,6 +139,12 @@ mod tests {
         });
         assert_eq!(report.json()["restart_evidence"]["id"], 6008);
         assert_eq!(report.json()["events"][0]["message"], "异常重启");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn revoked_collection_returns_no_report() {
+        let error = collect_until(1, || true).unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
     }
     #[cfg(windows)]
     #[test]
