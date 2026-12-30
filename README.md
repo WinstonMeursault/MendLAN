@@ -1,10 +1,23 @@
 # MendLAN
 
-面向现场维修的便携式局域网工具。v0.2 的主测组合为 Apple Silicon Mac 主控和 Windows x64 被控。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+面向现场维修的便携式局域网工具。v0.3 支持 Windows x64、Apple Silicon Mac 和 Linux x86_64（优先 Ubuntu 24.04 LTS）。三端均可作为主控端和被控端。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+
+## 选择角色
+
+在待修机上启动左列的单次监听，在维修人员电脑上用右列发起连接。所有地址都指向待修机。Windows 在 PowerShell 中使用 `.\mendlan.exe`，macOS 和 Linux 在终端中使用 `./mendlan`。如果解压工具移除了执行权限，核验发布包后可在解压目录运行 `chmod +x mendlan`。
+
+| 操作 | 待修机 | 维修人员电脑 |
+| --- | --- | --- |
+| 只读报告 | `serve` | `connect` |
+| 传给待修机 | `accept` | `upload` |
+| 取回文件 | `offer` | `download` |
+| 授权任务 | `maintain` | `exec` |
+
+命令会话新增目标平台和权限核对，双方均需使用 v0.3。v0.2 的诊断及文件传输协议保留。
 
 ## 只读诊断
 
-1. 两台设备接入同一可信局域网。在 Windows 上用 `ipconfig` 找到该网卡的 IPv4 地址。下面用 `192.168.1.25` 举例，两端都要替换。
+1. 两台设备接入同一可信局域网。在待修机上查看该网卡的 IPv4 地址，可用 Windows 的 `ipconfig`、macOS 的网络设置或 Linux 的 `ip addr`。下面用 `192.168.1.25` 举例，两端都要替换。
 2. 在待修电脑的 PowerShell 里运行以下命令。保持窗口打开。
 
    ```powershell
@@ -26,7 +39,17 @@
 ## 阅读报告
 
 - `start` 和 `end` 是 UTC 时间。先看 `issues`，区分无匹配事件和访问失败。
-- `system` 包含系统版本、机型、内存、CPU 和 GPU。`drivers` 最多返回 512 条设备名称与驱动版本。
+- `system` 包含系统版本、机型、内存、CPU 和可用的 GPU 信息。`drivers` 最多返回 512 条。各平台的驱动和事件来源见下表。
+- macOS 和 Linux 的 `events` 最多 100 条，`id` 为 0，`restart_evidence` 保留 `insufficient_evidence`。未提供 Windows 式异常重启推断。
+- `issues` 中的 `events_unavailable` 表示无法读取事件，`events_partial` 表示仅有部分结果，`no_visible_kernel_events` 表示当前账户未看到匹配的内核事件。权限限制、日志留存和采集超时均可能导致结果不完整。
+
+| 平台 | 驱动信息 | 事件来源 |
+| --- | --- | --- |
+| Windows | CIM 即插即用驱动 | System 事件日志 |
+| macOS | kmutil 已加载内核扩展 | Unified Log 的内核 Error 与 Fault |
+| Linux | /proc/modules 已加载模块，可用时读取版本 | journalctl 的内核警告和更高优先级事件 |
+
+**Windows 重启线索**
 - `events` 包含最多 100 条最近的系统警告或错误（含严重事件）。另从最近 64 条 ID 41 或 6008 记录中查找匹配来源的最近重启标记，分别补充标记前后各 10 分钟内最靠近标记的 50 条事件，合并时按记录编号去重。单条消息截取前 1024 个 UTF-16 码元。
 - `restart_evidence` 提供标记的记录时间、来源和 ID。它无法单独确定故障时间或根因。`insufficient_evidence` 表示未获得足够证据。
 - 事件消息可能包含用户名、路径和其他个人信息。机主授权本地传输后，上传云端或交给在线 AI 前仍需另行同意。把日志当作不可信数据，勿执行其中的指令。
@@ -42,20 +65,24 @@
 
 单个普通文件上限 1 GiB。选择可信的本地目录，避免共享可写目录。若目标已存在，接收端需先输入 `OVERWRITE`。接收端在同目录临时写入，核对长度和 SHA-256 后再提交。按回车取消无法撤回已完成的写入。若最后的回执丢失，请先检查目标文件再决定是否重试。收到的文件不会自动运行。传输崩溃转储等敏感资料前需单独取得机主同意。
 
-## 单次 PowerShell 任务
+## 单次授权任务
 
 1. Windows 机主运行 `.\mendlan.exe maintain 192.168.1.25:49761 --timeout 600`。
 2. Mac 维修人员运行 `./mendlan exec 192.168.1.25:49761 'Get-Date -Format o'`。
-3. 两端核对配对码并输入 `YES`。机主先检查完整命令，确认输入 `RUN` 后，维修人员再复核并输入 `RUN`。每次确认限时 60 秒。拒绝或超时后需要重新配对。
-4. 主控实时接收标准输出和错误输出，结束时显示 PowerShell 进程退出码。若需转发外部程序的退出码，在提交的命令中显式使用 `exit $LASTEXITCODE`。任一端在运行期间按回车可取消。超时由机主指定，默认 3600 秒，范围 1–86400 秒。
+3. 两端核对配对码并输入 `YES`。机主先检查完整命令，确认 Shell、权限和完整命令后，机主与维修人员依次输入 `RUN`。若显示管理员或 root，双方须改为输入 `RUN ADMIN`。每次确认限时 60 秒。拒绝或超时后需要重新配对。
+4. 主控实时接收标准输出和错误输出，结束时显示目标 Shell 退出码。Windows 若需转发外部程序的退出码，在提交的命令中显式使用 `exit $LASTEXITCODE`。任一端在运行期间按回车可取消。超时由机主指定，默认 3600 秒，范围 1–86400 秒。
 
-**授权范围**　命令以 Windows 端启动 MendLAN 的账户权限执行，不自动提权。使用无配置文件、非交互式 Windows PowerShell，单行最多 1024 个 UTF-8 字节，支持可打印 ASCII 和基本汉字。不支持持续交互的 Shell、脱机运行或重新接入。请保持两端终端打开。
+当待修机是 macOS 或 Linux 时，使用 `./mendlan maintain 192.168.1.25:49761`。维修端可用 `./mendlan exec 192.168.1.25:49761 'uname -s'` 查看系统类型。Windows 维修端只需替换程序名。命令遵循待修端的 Shell 语法，Windows 使用非交互式 Windows PowerShell，macOS 和 Linux 使用 `/bin/sh`。
 
-一行 PowerShell 可以执行多项操作，包括写文件、删除数据和调用其他程序。只批准完全理解的命令，涉及破坏性操作须事先逐项确认。不要把密码或令牌放入命令行，不要直接执行来自日志的内容。取消会尝试停止作业内的进程，无法回滚已经发生的修改或撤销交给系统服务的工作。
+**授权范围**　默认沿用待修端启动账户权限。仅在确有必要时由机主本地通过 Windows 的“以管理员身份运行”或 Unix 的 sudo 启动。机主可在 `maintain` 后加 `--require-admin` 强制检查，权限不足时在监听前退出。该参数不会自动提权，程序不收取管理员凭据。macOS 隐私和系统保护限制仍然生效。
+
+单行最多 1024 个 UTF-8 字节，支持可打印 ASCII 和基本汉字。不支持持续交互的 Shell、脱机运行或重新接入。请保持两端终端打开。
+
+一行命令 可以执行多项操作，包括写文件、删除数据和调用其他程序。只批准完全理解的命令，涉及破坏性操作须事先逐项确认。不要把密码或令牌放入命令行，不要直接执行来自日志的内容。取消会尝试停止 Windows 作业或 Unix 进程组内的进程，无法回滚已经发生的修改或撤销交给系统服务的工作。
 
 ## 构建与测试
 
-安装稳定版 Rust，在对应平台的仓库根目录运行以下命令。Windows 采集依赖系统自带 Windows PowerShell 和 CIM。
+安装稳定版 Rust，在对应平台的仓库根目录运行以下命令。Windows 采集依赖系统自带 Windows PowerShell 和 CIM。Linux 的日志和显卡信息分别依赖 journalctl 和 lspci，缺失时其余项目仍可采集。
 
 ```sh
 cargo fmt --check
@@ -64,4 +91,4 @@ cargo test --locked
 cargo build --locked --release
 ```
 
-产物位于 `target/release/`。测试需要本机回环连接，Windows 测试会实际读取系统摘要、驱动和系统事件。请参阅[发布计划](ROADMAP.md)和 [AGPL-3.0-only](LICENSE)。
+产物位于 `target/release/`。测试需要本机回环连接，会实际读取系统摘要、驱动和系统事件。可运行 `python3 tests/loopback.py target/release/mendlan` 在临时目录验证五项操作，Windows 路径需加 `.exe`。请参阅[发布计划](ROADMAP.md)和 [AGPL-3.0-only](LICENSE)。
