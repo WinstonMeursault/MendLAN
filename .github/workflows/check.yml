@@ -15,6 +15,11 @@ jobs:
             ext: .exe
           - os: macos-latest
             artifact: macos-arm64
+          - os: macos-15-intel
+            artifact: macos-x86_64
+    env:
+      EXPECTED_TARGET: ${{ matrix.artifact }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     steps:
