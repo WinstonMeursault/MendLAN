@@ -1,6 +1,7 @@
 mod diagnostics;
 mod files;
 mod jobs;
+mod privilege;
 mod remote;
 
 use clap::{Parser, Subcommand};
@@ -25,13 +26,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Review one proposed PowerShell command locally (Windows)
+    /// Review one proposed command locally
     Maintain {
         address: SocketAddr,
         #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..=86400))]
         timeout: u64,
+        /// Refuse to listen without a locally elevated token
+        #[arg(long)]
+        require_admin: bool,
     },
-    /// Propose one PowerShell command for approval on both screens
+    /// Propose one command for approval on both screens
     Exec { address: SocketAddr, line: String },
     /// Wait for an upload into this local path
     Accept { address: SocketAddr, path: PathBuf },
@@ -43,12 +47,12 @@ enum Action {
     Download { address: SocketAddr, path: PathBuf },
     /// Show the local build target
     Info,
-    /// Collect a local Windows report
+    /// Collect a local diagnostic report
     Diagnose {
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=720))]
         hours: u16,
     },
-    /// Authorize one Windows diagnostic report on a specific interface
+    /// Authorize one diagnostic report on a specific interface
     Serve { address: SocketAddr },
     /// Request one report, writing JSON to stdout
     Connect {
@@ -90,7 +94,7 @@ fn attended(socket: TcpStream) -> io::Result<()> {
         let _ = stop.shutdown(Shutdown::Both);
     });
     remote::serve(session, |hours| {
-        eprintln!("Collecting system, drivers and System events ({hours} h).");
+        eprintln!("Collecting system, drivers and system events ({hours} h).");
         // Only peek while collecting: the protocol reader owns the delivery receipt.
         peer.set_nonblocking(true)?;
         let result = diagnostics::collect_until(hours, || {
@@ -120,7 +124,23 @@ fn listen(address: SocketAddr) -> io::Result<TcpStream> {
 
 fn main() -> io::Result<()> {
     match Cli::parse().command {
-        Action::Maintain { address, timeout } => jobs::host(address, timeout)?,
+        Action::Maintain {
+            address,
+            timeout,
+            require_admin,
+        } => {
+            let admin = privilege::elevated()?;
+            privilege::check(require_admin, admin)?;
+            eprintln!(
+                "Local privilege: {}",
+                if admin {
+                    "ADMINISTRATOR / ROOT"
+                } else {
+                    "standard user"
+                }
+            );
+            jobs::host(address, timeout, admin)?;
+        }
         Action::Exec { address, line } => std::process::exit(jobs::request(address, &line)?),
         Action::Accept { address, path } => files::run(address, &path, false, false)?,
         Action::Offer { address, path } => files::run(address, &path, false, true)?,
@@ -129,13 +149,10 @@ fn main() -> io::Result<()> {
         Action::Diagnose { hours } => println!("{}", diagnostics::collect(hours)?.json()),
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         Action::Serve { address } => {
-            if !cfg!(windows) {
-                return Err(io::Error::other("serve requires Windows"));
-            }
             let socket = listen(address)?;
             let peer = socket.peer_addr()?;
             eprintln!(
-                "Peer {peer} requests system and driver details and up to 30 days of System events. Messages may contain personal data. No cloud upload permission."
+                "Peer {peer} requests system and driver details and up to 30 days of system events. Messages may contain personal data. No cloud upload permission."
             );
             let result = attended(socket);
             eprintln!(

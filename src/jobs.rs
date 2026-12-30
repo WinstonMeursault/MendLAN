@@ -13,11 +13,51 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn review(line: &str) -> bool {
+// Never display peer-supplied terminal labels directly.
+fn context(frame: &[u8]) -> io::Result<(&'static str, bool)> {
+    match frame {
+        [platform, admin @ 0..=1] => {
+            let shell = match platform {
+                1 => "Windows PowerShell",
+                2 => "macOS /bin/sh",
+                3 => "Linux /bin/sh",
+                _ => return Err(io::Error::other("unsupported task platform")),
+            };
+            Ok((shell, *admin == 1))
+        }
+        _ => Err(io::Error::other("invalid task context")),
+    }
+}
+
+fn review(line: &str, shell: &str, admin: bool) -> bool {
+    let (level, word) = if admin {
+        ("ADMINISTRATOR / ROOT", "RUN ADMIN")
+    } else {
+        ("standard user", "RUN")
+    };
     eprintln!(
-        "One PowerShell command, running with the owner's current privileges.\nThis can change or delete data. Review the entire line:\n>>> {line}\nType RUN within 60 seconds to approve this command only."
+        "One {shell} command as {level}.\nThis can change or delete data. Review the entire line:\n>>> {line}\nType {word} within 60 seconds to approve this command only."
     );
-    confirm("RUN")
+    confirm(word)
+}
+
+#[cfg(windows)]
+fn native_command(line: &str) -> io::Result<Command> {
+    let mut command = crate::privilege::powershell()?;
+    command.arg(format!(
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {line}"
+    ));
+    Ok(command)
+}
+
+#[cfg(unix)]
+fn native_command(line: &str) -> io::Result<Command> {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", line])
+        .env_remove("ENV")
+        .env_remove("BASH_ENV");
+    Ok(command)
 }
 
 fn cancel_on_enter(socket: TcpStream) {
@@ -28,28 +68,26 @@ fn cancel_on_enter(socket: TcpStream) {
     });
 }
 
-pub fn host(address: SocketAddr, timeout: u64) -> io::Result<()> {
-    if !cfg!(windows) {
-        return Err(io::Error::other("maintenance host requires Windows"));
-    }
+pub fn host(address: SocketAddr, timeout: u64, admin: bool) -> io::Result<()> {
     let socket = listen(address)?;
     eprintln!("Review one command after pairing. Limit: {timeout} seconds.");
     let mut session = Session::pair_for(socket.try_clone()?, false, Purpose::Command, approve)?;
-    let line = ApprovedCommand::review(&mut session, review)?.into_line();
-    let root =
-        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
-    let mut command = Command::new(
-        std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-    );
-    command.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {line}"),
-    ]);
+    let platform = if cfg!(windows) {
+        1
+    } else if cfg!(target_os = "macos") {
+        2
+    } else {
+        3
+    };
+    let frame = [platform, u8::from(admin)];
+    let (shell, _) = context(&frame)?;
+    session.send(&frame)?;
+    let line =
+        ApprovedCommand::review(&mut session, |line| review(line, shell, admin))?.into_line();
+    let command = native_command(&line)?;
     cancel_on_enter(socket.try_clone()?);
     let code = run(&mut session, &socket, command, Duration::from_secs(timeout))?;
-    eprintln!("PowerShell exit code: {code}");
+    eprintln!("{shell} exit code: {code}");
     Ok(())
 }
 
@@ -151,7 +189,8 @@ fn output(mut stream: impl Write + IsTerminal, data: &[u8]) -> io::Result<()> {
 pub fn request(address: SocketAddr, line: &str) -> io::Result<i32> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = Session::pair_for(socket.try_clone()?, true, Purpose::Command, approve)?;
-    propose(&mut session, line, review)?;
+    let (shell, admin) = context(&session.receive()?)?;
+    propose(&mut session, line, |line| review(line, shell, admin))?;
     cancel_on_enter(socket);
     loop {
         let frame = session.receive()?;
@@ -163,7 +202,7 @@ pub fn request(address: SocketAddr, line: &str) -> io::Result<i32> {
             [3, a, b, c, d] => {
                 let code = i32::from_be_bytes([*a, *b, *c, *d]);
                 session.send(b"received")?;
-                eprintln!("PowerShell exit code: {code}");
+                eprintln!("{shell} exit code: {code}");
                 return Ok(code);
             }
             _ => return Err(io::Error::other("invalid output frame")),
@@ -175,6 +214,16 @@ pub fn request(address: SocketAddr, line: &str) -> io::Result<i32> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn task_context_is_closed() {
+        assert_eq!(context(&[1, 1]).unwrap(), ("Windows PowerShell", true));
+        assert_eq!(context(&[2, 0]).unwrap(), ("macOS /bin/sh", false));
+        assert_eq!(context(&[3, 0]).unwrap(), ("Linux /bin/sh", false));
+        for frame in [&[4, 0][..], &[1, 2], &[1], b"trigger"] {
+            assert!(context(frame).is_err());
+        }
+    }
 
     fn launch(slow: bool, limit: Duration) -> (Session, thread::JoinHandle<io::Result<i32>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
