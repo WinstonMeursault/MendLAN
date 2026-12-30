@@ -92,6 +92,9 @@ with tempfile.TemporaryDirectory() as folder:
     assert report["system"]["os"] and report["system"]["build"]
     assert "issues" in report and "events" in report
     assert run("maintain", [], "exec", ["echo ready"]).strip() == b"ready"
+    if WINDOWS:
+        native = run("maintain", [], "exec", ["[Environment]::Is64BitProcess"])
+        assert native.strip() == str(sys.maxsize > 2**32).encode()
     sleep = "Start-Sleep 30" if WINDOWS else "sleep 30"
     run("maintain", [], "exec", ["echo ready; " + sleep], cancel=True)
     print("Loopback: file round trip, report, approved job and cancellation passed")

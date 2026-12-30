@@ -18,8 +18,16 @@ pub fn elevated() -> io::Result<bool> {
 pub fn powershell() -> io::Result<Command> {
     let root =
         std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
+    // WOW64 redirects System32 to the 32-bit shell, which changes the diagnostic view.
+    let dir = if cfg!(target_arch = "x86") && std::env::var_os("PROCESSOR_ARCHITEW6432").is_some() {
+        "Sysnative"
+    } else {
+        "System32"
+    };
     let mut ps = Command::new(
-        std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        std::path::PathBuf::from(root)
+            .join(dir)
+            .join(r"WindowsPowerShell\v1.0\powershell.exe"),
     );
     ps.args(["-NoProfile", "-NonInteractive", "-Command"]);
     Ok(ps)
