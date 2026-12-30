@@ -1,5 +1,6 @@
 mod diagnostics;
 mod files;
+mod jobs;
 mod remote;
 
 use clap::{Parser, Subcommand};
@@ -24,6 +25,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Review one proposed PowerShell command locally (Windows)
+    Maintain {
+        address: SocketAddr,
+        #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..=86400))]
+        timeout: u64,
+    },
+    /// Propose one PowerShell command for approval on both screens
+    Exec { address: SocketAddr, line: String },
     /// Wait for an upload into this local path
     Accept { address: SocketAddr, path: PathBuf },
     /// Offer this local file for one download
@@ -111,6 +120,8 @@ fn listen(address: SocketAddr) -> io::Result<TcpStream> {
 
 fn main() -> io::Result<()> {
     match Cli::parse().command {
+        Action::Maintain { address, timeout } => jobs::host(address, timeout)?,
+        Action::Exec { address, line } => std::process::exit(jobs::request(address, &line)?),
         Action::Accept { address, path } => files::run(address, &path, false, false)?,
         Action::Offer { address, path } => files::run(address, &path, false, true)?,
         Action::Upload { address, path } => files::run(address, &path, true, true)?,
