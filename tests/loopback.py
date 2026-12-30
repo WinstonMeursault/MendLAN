@@ -94,7 +94,8 @@ with tempfile.TemporaryDirectory() as folder:
     assert run("maintain", [], "exec", ["echo ready"]).strip() == b"ready"
     if WINDOWS:
         native = run("maintain", [], "exec", ["[Environment]::Is64BitProcess"])
-        assert native.strip() == str(sys.maxsize > 2**32).encode()
+        is_64_bit = sys.maxsize > 2**32 or "PROCESSOR_ARCHITEW6432" in os.environ
+        assert native.strip() == str(is_64_bit).encode()
     sleep = "Start-Sleep 30" if WINDOWS else "sleep 30"
     run("maintain", [], "exec", ["echo ready; " + sleep], cancel=True)
     print("Loopback: file round trip, report, approved job and cancellation passed")

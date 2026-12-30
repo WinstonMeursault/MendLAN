@@ -49,6 +49,15 @@ jobs:
       - run: cargo build --locked --release
       - run: python3 tests/loopback.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 4
+      - name: Exercise both Windows x86 and x64 roles under WOW64
+        if: matrix.artifact == 'windows-x86'
+        shell: bash
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          x86=target/i686-pc-windows-msvc/release/mendlan.exe
+          x64=target/x86_64-pc-windows-msvc/release/mendlan.exe
+          EXPECTED_PEER=windows-x86_64 python3 tests/loopback.py "$x86" "$x64"
+          EXPECTED_TARGET=windows-x86_64 EXPECTED_PEER=windows-x86 python3 tests/loopback.py "$x64" "$x86"
       - name: Verify Linux release across distributions
         if: runner.os == 'Linux'
         run: bash tests/distros.sh target/${{ matrix.target }}/release/mendlan
