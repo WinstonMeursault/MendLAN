@@ -4,6 +4,25 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 const PROTOCOL: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2s";
+/// Bind the requested capability to the handshake before either side approves.
+#[derive(Clone, Copy, Debug)]
+pub enum Purpose {
+    Diagnostics,
+    Upload,
+    Download,
+    Command,
+}
+
+impl Purpose {
+    fn prologue(self) -> &'static [u8] {
+        match self {
+            Self::Diagnostics => b"MendLAN/1",
+            Self::Upload => b"MendLAN/2/upload",
+            Self::Download => b"MendLAN/2/download",
+            Self::Command => b"MendLAN/2/command",
+        }
+    }
+}
 pub struct Session {
     socket: TcpStream,
     cipher: TransportState,
@@ -45,14 +64,24 @@ fn handshake(socket: &mut TcpStream, state: &mut HandshakeState) -> io::Result<(
 
 impl Session {
     pub fn pair(
-        mut socket: TcpStream,
+        socket: TcpStream,
         client: bool,
         approve: impl FnOnce(&str) -> bool,
     ) -> io::Result<Self> {
+        Self::pair_for(socket, client, Purpose::Diagnostics, approve)
+    }
+
+    pub fn pair_for(
+        mut socket: TcpStream,
+        client: bool,
+        purpose: Purpose,
+        approve: impl FnOnce(&str) -> bool,
+    ) -> io::Result<Self> {
+        socket.set_nodelay(true)?;
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
         let builder = Builder::new(PROTOCOL.parse().map_err(invalid)?)
-            .prologue(b"MendLAN/1")
+            .prologue(purpose.prologue())
             .map_err(invalid)?;
         let mut state = if client {
             builder.build_initiator()
@@ -110,6 +139,21 @@ impl Session {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    #[test]
+    fn diagnostic_consent_cannot_authorize_maintenance() {
+        for purpose in [Purpose::Upload, Purpose::Download, Purpose::Command] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let host = std::thread::spawn(move || {
+                Session::pair(listener.accept().unwrap().0, false, |_| true)
+            });
+            assert!(
+                Session::pair_for(TcpStream::connect(addr).unwrap(), true, purpose, |_| true)
+                    .is_err()
+            );
+            assert!(host.join().unwrap().is_err());
+        }
+    }
     #[test]
     fn silent_peer_times_out() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

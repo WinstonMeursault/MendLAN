@@ -1,18 +1,23 @@
 mod diagnostics;
+mod files;
+mod jobs;
 mod remote;
 
 use clap::{Parser, Subcommand};
+#[cfg(test)]
+use mendlan::session::Purpose;
 use mendlan::session::Session;
 use std::{
     io,
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    path::PathBuf,
     sync::mpsc,
     thread,
     time::Duration,
 };
 
 #[derive(Parser)]
-#[command(version, about = "MendLAN | Attended, read-only LAN diagnostics")]
+#[command(version, about = "MendLAN | Attended LAN diagnostics and maintenance")]
 struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -20,6 +25,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Review one proposed PowerShell command locally (Windows)
+    Maintain {
+        address: SocketAddr,
+        #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..=86400))]
+        timeout: u64,
+    },
+    /// Propose one PowerShell command for approval on both screens
+    Exec { address: SocketAddr, line: String },
+    /// Wait for an upload into this local path
+    Accept { address: SocketAddr, path: PathBuf },
+    /// Offer this local file for one download
+    Offer { address: SocketAddr, path: PathBuf },
+    /// Send this local file to an accepting peer
+    Upload { address: SocketAddr, path: PathBuf },
+    /// Save an offered file at this local path
+    Download { address: SocketAddr, path: PathBuf },
     /// Show the local build target
     Info,
     /// Collect a local Windows report
@@ -41,12 +62,19 @@ fn approve(code: &str) -> bool {
     eprintln!(
         "Compare BOTH screens: {code}\nWithin 60 seconds type YES only if all groups match. Any other input declines."
     );
+    confirm("YES")
+}
+
+fn confirm(required: &str) -> bool {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut answer = String::new();
-        let _ = tx.send(io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "YES");
+        if io::stdin().read_line(&mut answer).is_ok() {
+            let _ = tx.send(answer);
+        }
     });
-    rx.recv_timeout(Duration::from_secs(60)).unwrap_or(false)
+    rx.recv_timeout(Duration::from_secs(60))
+        .is_ok_and(|answer| answer.trim() == required)
 }
 
 fn attended(socket: TcpStream) -> io::Result<()> {
@@ -75,24 +103,37 @@ fn attended(socket: TcpStream) -> io::Result<()> {
     })
 }
 
+fn listen(address: SocketAddr) -> io::Result<TcpStream> {
+    if address.ip().is_unspecified() {
+        return Err(io::Error::other("specify one local IP address"));
+    }
+    let listener = TcpListener::bind(address)?;
+    eprintln!(
+        "Waiting on {} for one connection. Ctrl+C to exit.",
+        listener.local_addr()?
+    );
+    let (socket, peer) = listener.accept()?;
+    drop(listener);
+    eprintln!("Connected: {peer}");
+    Ok(socket)
+}
+
 fn main() -> io::Result<()> {
     match Cli::parse().command {
+        Action::Maintain { address, timeout } => jobs::host(address, timeout)?,
+        Action::Exec { address, line } => std::process::exit(jobs::request(address, &line)?),
+        Action::Accept { address, path } => files::run(address, &path, false, false)?,
+        Action::Offer { address, path } => files::run(address, &path, false, true)?,
+        Action::Upload { address, path } => files::run(address, &path, true, true)?,
+        Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Diagnose { hours } => println!("{}", diagnostics::collect(hours)?.json()),
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         Action::Serve { address } => {
             if !cfg!(windows) {
                 return Err(io::Error::other("serve requires Windows"));
             }
-            if address.ip().is_unspecified() {
-                return Err(io::Error::other("specify one local IP address"));
-            }
-            let listener = TcpListener::bind(address)?;
-            eprintln!(
-                "Waiting on {} for one connection. Ctrl+C to exit.",
-                listener.local_addr()?
-            );
-            let (socket, peer) = listener.accept()?;
-            drop(listener);
+            let socket = listen(address)?;
+            let peer = socket.peer_addr()?;
             eprintln!(
                 "Peer {peer} requests system and driver details and up to 30 days of System events. Messages may contain personal data. No cloud upload permission."
             );
@@ -114,4 +155,40 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn pair(purpose: Purpose) -> (Session, Session) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let host = std::thread::spawn(move || {
+        Session::pair_for(listener.accept().unwrap().0, false, purpose, |_| true).unwrap()
+    });
+    let client =
+        Session::pair_for(TcpStream::connect(addr).unwrap(), true, purpose, |_| true).unwrap();
+    (host.join().unwrap(), client)
+}
+#[cfg(test)]
+mod approval_tests {
+    use mendlan::approval::{ApprovedCommand, propose};
+    #[test]
+    fn both_parties_must_confirm_the_same_line() {
+        for (owner, operator) in [(false, true), (true, false), (true, true)] {
+            let (mut host, mut client) = crate::pair(mendlan::session::Purpose::Command);
+            let text = "Write-Output '测试'";
+            let task = std::thread::spawn(move || {
+                ApprovedCommand::review(&mut host, |shown| owner && shown == text)
+            });
+            assert_eq!(
+                propose(&mut client, text, |shown| operator && shown == text).is_ok(),
+                owner && operator
+            );
+            drop(client);
+            let result = task.join().unwrap();
+            assert_eq!(result.is_ok(), owner && operator);
+            if let Ok(approved) = result {
+                assert_eq!(approved.into_line(), text);
+            }
+        }
+    }
 }
