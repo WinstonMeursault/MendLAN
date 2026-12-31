@@ -1,4 +1,5 @@
 mod diagnostics;
+mod discovery;
 mod files;
 mod jobs;
 mod privilege;
@@ -10,7 +11,7 @@ use mendlan::session::Purpose;
 use mendlan::session::Session;
 use std::{
     io,
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     sync::mpsc,
     thread,
@@ -45,6 +46,13 @@ enum Action {
     Upload { address: SocketAddr, path: PathBuf },
     /// Save an offered file at this local path
     Download { address: SocketAddr, path: PathBuf },
+    /// Listen for nearby read-only announcements; print candidate addresses as JSON
+    Discover {
+        #[arg(long, default_value = "0.0.0.0")]
+        interface: Ipv4Addr,
+        #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=15))]
+        seconds: u64,
+    },
     /// Show the local build target
     Info,
     /// Collect a local diagnostic report
@@ -53,7 +61,12 @@ enum Action {
         hours: u16,
     },
     /// Authorize one diagnostic report on a specific interface
-    Serve { address: SocketAddr },
+    Serve {
+        address: SocketAddr,
+        /// Announce this waiting diagnostic port on the selected IPv4 LAN
+        #[arg(long)]
+        announce: bool,
+    },
     /// Request one report, writing JSON to stdout
     Connect {
         address: SocketAddr,
@@ -108,6 +121,10 @@ fn attended(socket: TcpStream) -> io::Result<()> {
 }
 
 fn listen(address: SocketAddr) -> io::Result<TcpStream> {
+    listen_with(address, false)
+}
+
+fn listen_with(address: SocketAddr, announce: bool) -> io::Result<TcpStream> {
     if address.ip().is_unspecified() {
         return Err(io::Error::other("specify one local IP address"));
     }
@@ -116,7 +133,11 @@ fn listen(address: SocketAddr) -> io::Result<TcpStream> {
         "Waiting on {} for one connection. Ctrl+C to exit.",
         listener.local_addr()?
     );
-    let (socket, peer) = listener.accept()?;
+    let (socket, peer) = if announce {
+        discovery::accept(&listener)?
+    } else {
+        listener.accept()?
+    };
     drop(listener);
     eprintln!("Connected: {peer}");
     Ok(socket)
@@ -148,8 +169,18 @@ fn main() -> io::Result<()> {
         Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Diagnose { hours } => println!("{}", diagnostics::collect(hours)?.json()),
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        Action::Serve { address } => {
-            let socket = listen(address)?;
+        Action::Discover { interface, seconds } => {
+            let addresses = discovery::discover(interface, seconds)
+                .inspect_err(|_| eprintln!("{}", discovery::HINT))?;
+            if addresses.is_empty() {
+                eprintln!("No announcements received. {}", discovery::HINT);
+            } else {
+                eprintln!("Unverified candidates. Check the address and compare both screens.");
+            }
+            println!("{}", serde_json::to_string(&addresses)?);
+        }
+        Action::Serve { address, announce } => {
+            let socket = listen_with(address, announce)?;
             let peer = socket.peer_addr()?;
             eprintln!(
                 "Peer {peer} requests system and driver details and up to 30 days of system events. Messages may contain personal data. No cloud upload permission."
@@ -166,7 +197,8 @@ fn main() -> io::Result<()> {
             result?;
         }
         Action::Connect { address, hours } => {
-            let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
+            let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))
+                .inspect_err(|_| eprintln!("{}", discovery::HINT))?;
             let report = remote::request(Session::pair(socket, true, approve)?, hours)?;
             println!("{}", report.json());
         }
