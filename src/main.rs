@@ -1,3 +1,4 @@
+mod attended;
 mod diagnostics;
 mod discovery;
 mod files;
@@ -28,6 +29,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Host one attended, time-limited session. Starts read-only.
+    Host {
+        address: SocketAddr,
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u64).range(1..=120))]
+        minutes: u64,
+    },
+    /// Join an attended session. Read actions from stdin and emit JSON Lines.
+    Join { address: SocketAddr },
     /// Review one proposed command locally
     Maintain {
         address: SocketAddr,
@@ -158,6 +167,10 @@ fn listen_with(address: SocketAddr, announce: bool) -> io::Result<TcpStream> {
 
 fn main() -> io::Result<()> {
     match Cli::parse().command {
+        Action::Host { address, minutes } => {
+            attended::host(address, Duration::from_secs(minutes * 60))?
+        }
+        Action::Join { address } => attended::join(address)?,
         Action::Maintain {
             address,
             timeout,
