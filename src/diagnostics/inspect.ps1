@@ -44,28 +44,93 @@ try {
                 Select-Object -First 16 @{n='system';e={$_.DeviceID -eq $env:SystemDrive}}, @{n='bytes';e={$_.Size}}, @{n='free_bytes';e={$_.FreeSpace}})
         }
         'health' {
+            function Identity($rows) {
+                ConvertTo-Json -InputObject @($rows | Select-Object Index,PNPDeviceID,SerialNumber,Size) -Compress
+            }
+            $before = @()
+            $health = @()
+            $smart = @()
+            try { $before = @(Get-CimInstance Win32_DiskDrive | Sort-Object Index) } catch {}
             try {
-                $r.disks = @(Get-PhysicalDisk | Select-Object -First 16 @{n='model';e={$_.Model}}, @{n='bytes';e={$_.Size}}, @{n='health';e={
+                $health = @(Get-PhysicalDisk)
+                $r.disks = @($health | Select-Object -First 16 @{n='model';e={$_.Model}}, @{n='bytes';e={$_.Size}}, @{n='health';e={
                     if ([string]$_.HealthStatus -in 'Healthy','Warning','Unhealthy') { [string]$_.HealthStatus } else { 'Unknown' }
                 }})
                 if (!$r.disks.Count) { $issues += 'health_unavailable' }
             } catch { $issues += 'health_unavailable' }
             try {
-                $r.smart_predict_failure = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus -OperationTimeoutSec 4 | Select-Object -First 16 -ExpandProperty PredictFailure)
+                $smart = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus -OperationTimeoutSec 4)
+                $r.smart_predict_failure = @($smart | Select-Object -First 16 -ExpandProperty PredictFailure)
                 if (!$r.smart_predict_failure.Count) { $issues += 'smart_unavailable' }
             } catch { $issues += 'smart_unavailable' }
+            try {
+                if (!$before.Count -or $before.Count -gt 16) { throw 'disk count' }
+                $parts = @(Get-CimInstance Win32_DiskPartition)
+                $edges = @(Get-CimInstance Win32_LogicalDiskToPartition)
+                $vols = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')
+                if (!$vols.Count -or $vols.Count -gt 16 -or $parts.Count -gt 64 -or $edges.Count -gt 128) { throw 'volume count' }
+                $after = @(Get-CimInstance Win32_DiskDrive | Sort-Object Index)
+                if ((Identity $before) -ne (Identity $after)) { $issues += 'disk_topology_changed'; throw 'changed' }
+                $physical = @()
+                $byIndex = @{}
+                $partial = $false
+                $healthIds = @{}
+                foreach ($drive in $before) {
+                    $id = $physical.Count + 1
+                    if ($null -eq $drive.Index -or $byIndex.ContainsKey([string]$drive.Index)) { throw 'ambiguous index' }
+                    $byIndex[[string]$drive.Index] = $id
+                    $item = @{disk_id=$id;bytes=$drive.Size}
+                    $serial = ([string]$drive.SerialNumber).Trim()
+                    $match = @($health | Where-Object { ([string]$_.SerialNumber).Trim() -eq $serial })
+                    if ($serial -and $match.Count -eq 1 -and @($before | Where-Object { ([string]$_.SerialNumber).Trim() -eq $serial }).Count -eq 1) {
+                        $healthIds[$serial] = $id
+                    } else { $partial = $true }
+                    $key = $drive.PNPDeviceID
+                    $prediction = @($smart | Where-Object { $_.InstanceName -eq ($key + '_0') })
+                    if ($key -and $prediction.Count -eq 1 -and @($before | Where-Object PNPDeviceID -eq $key).Count -eq 1) {
+                        $item.smart_predict_failure = $prediction[0].PredictFailure
+                    } else { $partial = $true }
+                    $physical += $item
+                }
+                $partitions = @()
+                $byPart = @{}
+                foreach ($part in $parts) {
+                    $disk = $byIndex[[string]$part.DiskIndex]
+                    if (!$disk -or !$part.DeviceID -or $byPart.ContainsKey($part.DeviceID)) { throw 'ambiguous partition' }
+                    $id = $partitions.Count + 1
+                    $byPart[$part.DeviceID] = $id
+                    $partitions += @{partition_id=$id;disk_id=$disk;bytes=$part.Size}
+                }
+                $volumes = @()
+                foreach ($vol in $vols) {
+                    $ids = @($edges | Where-Object { $_.Dependent.DeviceID -eq $vol.DeviceID } |
+                        ForEach-Object { $byPart[$_.Antecedent.DeviceID] } | Sort-Object -Unique)
+                    if (!$ids.Count -or $ids -contains $null) { $partial = $true; $ids = @() }
+                    $volumes += @{volume_id=($volumes.Count+1);partition_ids=$ids;bytes=$vol.Size;free_bytes=$vol.FreeSpace;system=($vol.DeviceID -eq $env:SystemDrive)}
+                }
+                for ($i=0; $i -lt $r.disks.Count; $i++) {
+                    $id = $healthIds[([string]$health[$i].SerialNumber).Trim()]
+                    if ($id) { $r.disks[$i] | Add-Member -NotePropertyName disk_id -NotePropertyValue $id } else { $partial = $true }
+                }
+                $r.physical_disks = $physical
+                $r.partitions = $partitions
+                $r.volumes = $volumes
+                if ($partial) { $issues += 'disk_links_partial' }
+            } catch { $issues += 'disk_links_unavailable' }
         }
         'battery' {
             $b = @(Get-CimInstance Win32_Battery)
             if (!$b.Count) { $r.issue = 'no_data'; break }
             $r.charge_percent = @($b | Select-Object -ExpandProperty EstimatedChargeRemaining)
+            $sources = @{}
+            $fields = @{design_mwh='DesignedCapacity';full_mwh='FullChargedCapacity';cycles='CycleCount'}
             foreach ($x in @('BatteryStaticData','BatteryFullChargedCapacity','BatteryCycleCount')) {
                 try {
                     $values = @(Get-CimInstance -Namespace root/wmi -ClassName $x | Sort-Object InstanceName)
                     if (!$values.Count) { $issues += ($x + '_unavailable'); continue }
-                    if ($x -eq 'BatteryStaticData') { $r.design_mwh = @($values.DesignedCapacity) }
-                    if ($x -eq 'BatteryFullChargedCapacity') { $r.full_mwh = @($values.FullChargedCapacity) }
-                    if ($x -eq 'BatteryCycleCount') { $r.cycles = @($values.CycleCount) }
+                    if ($x -eq 'BatteryStaticData') { $sources.design_mwh = $values; $r.design_mwh = @($values.DesignedCapacity) }
+                    if ($x -eq 'BatteryFullChargedCapacity') { $sources.full_mwh = $values; $r.full_mwh = @($values.FullChargedCapacity) }
+                    if ($x -eq 'BatteryCycleCount') { $sources.cycles = $values; $r.cycles = @($values.CycleCount) }
                 } catch { $issues += ($x + '_unavailable') }
             }
             if ($b.Count -eq 1 -and (!$r.design_mwh -or !($r.design_mwh[0] -gt 0))) {
@@ -81,6 +146,24 @@ try {
                     $issues = @($issues | Where-Object { $_ -ne 'BatteryStaticData_unavailable' })
                 }
             }
+            $keys = @($sources.Values | ForEach-Object { foreach ($entry in $_) { $entry.InstanceName } } | Where-Object { $_ } | Sort-Object -Unique)
+            $r.batteries = @()
+            $partial = $keys.Count -ne $b.Count
+            foreach ($key in ($keys | Select-Object -First 8)) {
+                $item = @{battery_id=($r.batteries.Count+1)}
+                foreach ($field in $fields.Keys) {
+                    $rows = @($sources[$field] | Where-Object { $_.InstanceName -eq $key })
+                    $property = $fields[$field]
+                    if ($rows.Count -eq 1 -and $null -ne $rows[0].$property) {
+                        $item[$field] = $rows[0].$property
+                    } else { $partial = $true }
+                }
+                $charges = @($b | Where-Object { $_.PNPDeviceID -and ($_.PNPDeviceID + '_0') -eq $key })
+                if ($charges.Count -eq 1) { $item.charge_percent = $charges[0].EstimatedChargeRemaining }
+                else { $partial = $true }
+                $r.batteries += $item
+            }
+            if ($partial -or $keys.Count -gt 8) { $issues += 'battery_links_partial' }
         }
         'performance' {
             $os = Get-CimInstance Win32_OperatingSystem

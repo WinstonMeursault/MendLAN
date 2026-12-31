@@ -96,7 +96,14 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
 fn attach_health(data: &mut Value, health: io::Result<Value>) {
     match health {
         Ok(extra) if extra["issue"].is_null() && extra["issues"].is_array() => {
-            for key in ["disks", "smart_predict_failure", "issues"] {
+            for key in [
+                "disks",
+                "volumes",
+                "partitions",
+                "physical_disks",
+                "smart_predict_failure",
+                "issues",
+            ] {
                 if let Some(v) = extra.get(key) {
                     data[key] = v.clone();
                 }
@@ -178,9 +185,19 @@ mod tests {
         assert!(data["disks"].is_null());
         attach_health(
             &mut data,
-            Ok(json!({"disks":[{"bytes":456}],"issues":[],"private":"secret"})),
+            Ok(
+                json!({"disks":[{"bytes":456,"disk_id":2}],"volumes":[{"partition_ids":[1]}],"partitions":[{"partition_id":1,"disk_id":2}],"physical_disks":[{"disk_id":2}],"issues":[],"private":"secret"}),
+            ),
         );
         assert_eq!(data["disks"][0]["bytes"], 456);
+        assert_eq!(
+            data["volumes"][0]["partition_ids"][0],
+            data["partitions"][0]["partition_id"]
+        );
+        assert_eq!(
+            data["partitions"][0]["disk_id"],
+            data["physical_disks"][0]["disk_id"]
+        );
         assert!(data["private"].is_null());
     }
     #[test]

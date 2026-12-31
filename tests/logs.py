@@ -42,12 +42,16 @@ with ExitStack() as cleanup:
     assert any(line == code for line in owner.stderr)
     for p in [client, owner]:
         send(p, "YES")
-    assert receive("status")["logs"]
+    status = receive("status")
+    assert status["logs"] and status["log_levels"] and status["log_cursor"]
+    send(client, "logs --cursor invalid --messages")
+    assert receive("rejected")["reason"] == "invalid_log_query"
     send(client, "logs --limit 100")
     assert receive("rejected")["reason"] == "invalid_log_query"
-    send(client, "logs --hours 1 --limit 2")
+    send(client, "logs --hours 1 --limit 2 --level WaRn")
     assert receive("started")["kind"] == "logs"
     data = receive("completed")["result"]
+    assert data["query"]["level"] == "warning"
     assert len(data["events"]) <= 2 and not data["query"]["messages"]
     assert all("message" not in row for row in data["events"])
     if sys.platform == "win32":

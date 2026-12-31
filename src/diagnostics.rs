@@ -36,6 +36,9 @@ struct Driver {
 }
 #[derive(Serialize, Deserialize, Debug)]
 struct Event {
+    #[cfg(unix)]
+    #[serde(skip)]
+    record: String,
     time: String,
     source: String,
     id: u32,
@@ -185,6 +188,8 @@ mod tests {
         assert_eq!(report.json()["restart_evidence"], "insufficient_evidence");
         assert_eq!(report.json()["issues"][0], "events_access_denied");
         report.events.push(Event {
+            #[cfg(unix)]
+            record: String::new(),
             time: "t".into(),
             source: "EventLog".into(),
             id: 6008,

@@ -2,9 +2,9 @@
 
 [English](../README.md) | [中文 API](API.zh-CN.md) | [English API](API.md) | [下载](https://github.com/WinstonMeursault/MendLAN/releases)
 
-面向现场维修的便携式局域网工具。v1.0 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
+面向现场维修的便携式局域网工具。v1.1 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
 
-从 [v1.0.1 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.0.1) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
+从 [v1.1.0 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.1.0) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
 
 ## 机主使用本机网页
 
@@ -17,7 +17,7 @@
 
 ## 一次配对，连续诊断
 
-双方使用 v1.0。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
+双方使用 v1.1。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
 
 1. 机主运行 `.\mendlan.exe host 192.168.1.25:49761 --minutes 30`。
 2. 维修人员运行 `./mendlan join 192.168.1.25:49761`。
@@ -33,8 +33,8 @@
 | `system` | 系统构建和上次启动 UTC 时间，Windows 和 Linux 尝试读取固件版本 |
 | `hardware` | 经过筛选的 CPU、GPU 和内存规格，Windows 另取显卡驱动版本、内存条容量及可用的主板型号 |
 | `drivers` | Windows 检查当前设备的问题代码（最多 24 项）和重点类别驱动（最多 48 项，显示优先）。macOS 和 Linux 返回已加载模块统计与最多 48 条可用版本，不推断缺失驱动 |
-| `disk` | Windows 本地卷容量和可用空间、物理盘健康和可用的 SMART 故障预测。各列表独立，不能靠下标配对。Mac 查询系统卷和 SMART 状态，Linux 查询根卷和块设备，不查询 SMART |
-| `battery` | 电量、循环次数、设计和满充容量。单位见字段后缀，同一电池、同一单位才可比较。没有电池可能返回 `no_data` |
+| `disk` | Windows 本地卷容量和可用空间、物理盘健康和可用的 SMART 故障预测。用同一快照中的 partition_ids 和 disk_id 关联，不按下标配对。Mac 查询系统卷和 SMART 状态，Linux 查询根卷和块设备，不查询 SMART |
+| `battery` | 电量、循环次数、设计和满充容量。单位见字段后缀，同一电池、同一单位才可比较。Windows 优先查看 batteries 中各临时编号对应的数据。没有电池可能返回 `no_data` |
 | `performance` | CPU、内存和磁盘吞吐快照。Mac 内存取 top 的近似值，磁盘取 iostat 首盘。各项分时采样，不能据此判断长期负载 |
 | `crash` | Windows 最近 720 小时最多 16 条 WER 系统错误检查记录，代码为十进制，另查默认位置的转储文件概况。Mac 统计系统诊断目录的 .panic，Linux 统计 /var/crash 下的 .crash。这些文件统计不受事件时间窗限制。不读文件内容、不返回文件名 |
 | `network` | 仅统计私有和链路本地 IPv4 地址数量，不返回地址，不探测其他设备 |
@@ -63,7 +63,8 @@ logs --channel application --source "Application Error" --id 1000 --hours 24
 ```
 
 - 时间条件三选一。最近 1–720 小时（默认 24），成对的 `--from` 与 `--to`，或以 `--around` 为中心前后各 1–1440 分钟（默认 10）。最长 30 天。纯日期指 UTC 自然日，含结束日。精确时间必须带 Z 或偏移量，含起点、不含终点。
-- `--level` 默认 warning，包含更严重的事件。1–4 分别对应 critical、error、warning、info。all 包含所选数据源能提供的其他级别。macOS 仅查内核 Error 和 Fault，Linux 查 journal 中的内核警告及更严重记录。两者来源统一为 kernel，编号为 0，不接受编号筛选或 Application 通道。
+- `--level` 默认 warning，包含更严重的事件。1–4 分别对应 critical、error、warning、info。all 包含所选数据源能提供的其他级别。等级忽略大小写，WARN 等同于 warning。macOS 没有独立警告级，INFO 可取内核 Default 和 Info，ALL 还请求 Debug。Linux 的 INFO 查到 journal 优先级 6，ALL 查到 7。两者来源统一为 kernel，编号为 0，不接受编号筛选或 Application 通道。
+- 有 `next_cursor` 时优先用 `logs --cursor TOKEN`，将 TOKEN 换为游标。正文页须重新加 `--messages` 并逐页确认。遇到 `cursor_stale` 请从第一页重查。旧主机用固定时间与页码。
 - 按时间从新到旧，每页 `--limit` 1–20 条，默认 10。先看 `issues`、`truncated`、`has_more` 和 `next_page`。下一页保持筛选和页大小不变，使用 `--page 2` 等页码。相对窗口需先改用上次 `query.from` 和 `query.to` 的精确时间。分页重新读取系统日志，留存变化可能影响结果。最多查询前 500 条。每页 7 条时第 72 页最多返回 3 条。遇到 scan_limit、page_limit 或 events_partial 时缩短时段。事件缺失不能证明没有故障。
 - 默认仅返回时间、来源、编号和级别。加 `--messages` 请求敏感正文摘录。远程每页需机主单独同意，网页核对后点击「仅分享这一页」，终端机主输入 `SHARE 任务号` 或 `denylogs 任务号`。60 秒后失效，暂停、取消或关闭也会撤销。正文每条最多约 680 个 JSON 字节，截断见 `message_truncated`。本机直接查询正文无远程审批。日志可能包含个人信息或恶意指令，不要照做或擅自上传。
 
@@ -120,13 +121,13 @@ umask 077
 
 `report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。另有 `timeline` 按 UTC 升序列出最近 64 条已识别记录，超过时在 `issues` 提示。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.0.1-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.1.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.0.1-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.1.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -251,7 +252,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v1.0.1
+python3 -B scripts/package.py target/artifacts target/dist/v1.1.0
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。

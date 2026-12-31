@@ -78,6 +78,7 @@ fn parse(row: &Value) -> Option<Event> {
     let micros = row["__REALTIME_TIMESTAMP"].as_str()?.parse::<i128>().ok()?;
     let timestamp = OffsetDateTime::from_unix_timestamp_nanos(micros.checked_mul(1000)?).ok()?;
     Some(Event {
+        record: row["__CURSOR"].as_str().unwrap_or_default().into(),
         time: utc(timestamp),
         source: format!("kernel/priority-{}", row["PRIORITY"].as_str()?),
         id: 0,
@@ -104,7 +105,9 @@ pub(super) fn events(
             match level {
                 Level::Critical => "--priority=crit",
                 Level::Error => "--priority=err",
-                _ => "--priority=warning",
+                Level::Warning => "--priority=warning",
+                Level::Info => "--priority=info",
+                Level::All => "--priority=debug",
             },
             "--since",
             &format!("@{}.{:06}", start.unix_timestamp(), start.microsecond()),
@@ -177,7 +180,10 @@ pub(super) fn disk(_: &Probe, data: &mut Value) {
         .take(16)
         .collect();
     data["disks"] = json!(disks);
-    data["issues"] = json!(["smart_unsupported"]);
+    for (index, disk) in data["disks"].as_array_mut().unwrap().iter_mut().enumerate() {
+        disk["disk_id"] = json!(index + 1);
+    }
+    data["issues"] = json!(["smart_unsupported", "disk_links_unavailable"]);
 }
 
 pub(super) fn battery(_: &Probe) -> io::Result<Value> {
@@ -199,7 +205,7 @@ pub(super) fn battery(_: &Probe) -> io::Result<Value> {
                 .ok()
         };
         batteries.push(
-            json!({"charge_percent":n("capacity"),"cycles":n("cycle_count"),
+            json!({"battery_id":batteries.len()+1,"charge_percent":n("capacity"),"cycles":n("cycle_count"),
             "design_uwh":n("energy_full_design"),"full_uwh":n("energy_full"),
             "design_uah":n("charge_full_design"),"full_uah":n("charge_full")}),
         );

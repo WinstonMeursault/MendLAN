@@ -15,7 +15,7 @@ try {
     if ($events.Count -gt 500) { $issues += 'scan_limit' }
     $pos = 0
     $rows = @($events | ForEach-Object {
-        $row = @{time=$_.TimeCreated.ToUniversalTime().ToString('o'); source=$_.ProviderName; id=[int]$_.Id; level=[int]$_.Level}
+        $row = @{record=[string]$_.RecordId; time=$_.TimeCreated.ToUniversalTime().ToString('o'); source=$_.ProviderName; id=[int]$_.Id; level=[int]$_.Level}
         $pos++
         if ($q.messages -and $pos -gt (($q.page-1)*$q.limit) -and $pos -le [Math]::Min(500,($q.page*$q.limit))) {
             try {

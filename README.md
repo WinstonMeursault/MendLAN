@@ -39,6 +39,8 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 10 --level warning
 drivers
 ```
 
+For errors and more severe events use `logs --hours 6 --level ERROR`. Levels accept mixed case including `WARN`. Pass a returned `next_cursor` to `logs --cursor TOKEN` to continue with the same filters. Restart the query on `cursor_stale`. On Windows, use the temporary IDs in `inspect disk` and `inspect battery` within each snapshot only. Never join independent lists by position.
+
 Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on a headless computer. Both terminal users type `YES` after checking the code. The owner can type `pause`, `resume` or `close`. Local cancellation no longer waits for a complete network request. Wait for the task to stop before assuming cancellation has finished. Closing or refreshing the browser, or losing its heartbeat for about 15 seconds, ends browser control. Reconnecting requires fresh pairing.
 
 ## Choose the right data path
@@ -52,7 +54,7 @@ Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on 
 | One file | `accept` with `upload`, or `offer` with `download` | One explicitly selected file per pairing. |
 | One approved command | `maintain` with `exec` | Both users review the exact command. Output is unredacted. |
 
-For an offline report, run `./mendlan diagnose --format markdown`. To convert an existing raw report, run `./mendlan report case.json`. The session JSONL file has a different format and cannot be passed to `report` in v1.0. See the [full command reference](docs/API.md) for filters, limits, approval prompts and output schemas.
+For an offline report, run `./mendlan diagnose --format markdown`. To convert an existing raw report, run `./mendlan report case.json`. The session JSONL file has a different format and cannot be passed to `report` in v1.1. See the [full command reference](docs/API.md) for filters, limits, approval prompts and output schemas.
 
 ## Privacy and troubleshooting
 
@@ -76,6 +78,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.0.1` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.1.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).

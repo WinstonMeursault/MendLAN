@@ -48,6 +48,7 @@ fn parse(row: &Value) -> Option<Event> {
     let t = row["timestamp"].as_str()?.strip_suffix("+0000")?;
     let message = row["eventMessage"].as_str()?.chars().take(1024).collect();
     Some(Event {
+        record: format!("{}:{}", row["machTimestamp"], row["traceID"]),
         time: format!("{}Z", t.replace(' ', "T")),
         source: format!("kernel/{}", row["messageType"].as_str()?),
         id: 0,
@@ -98,9 +99,16 @@ pub(super) fn events(
     let mut seconds = 30;
     while until > start && result.len() < limit {
         let from = start.max(until - time::Duration::seconds(seconds));
+        let mut cmd = Command::new("/usr/bin/log");
+        cmd.env("LC_ALL", "C").arg("show");
+        if matches!(level, Level::Info | Level::All) {
+            cmd.arg("--info");
+        }
+        if level == Level::All {
+            cmd.arg("--debug");
+        }
         let rows = super::super::capture_with(
-            Command::new("/usr/bin/log").env("LC_ALL", "C").args([
-                "show",
+            cmd.args([
                 "--style",
                 "ndjson",
                 "--timezone",
@@ -114,7 +122,9 @@ pub(super) fn events(
                     until.unix_timestamp() + i64::from(until.nanosecond() != 0)
                 ),
                 "--predicate",
-                if level == Level::Critical {
+                if matches!(level, Level::Info | Level::All) {
+                    r#"process == "kernel""#
+                } else if level == Level::Critical {
                     r#"process == "kernel" AND messageType == fault"#
                 } else {
                     r#"process == "kernel" AND (messageType == error OR messageType == fault)"#
@@ -192,6 +202,14 @@ pub(super) fn battery(p: &Probe) -> io::Result<Value> {
         "/usr/sbin/ioreg",
         &["-r", "-c", "AppleSmartBattery", "-w", "0"],
     )?;
+    if rows
+        .lines()
+        .filter(|line| line.contains("<class AppleSmartBattery,"))
+        .count()
+        > 1
+    {
+        return Ok(json!({"issue":"battery_links_partial"}));
+    }
     let number = |key: &str| {
         rows.split(&format!("\"{key}\"")).skip(1).find_map(|s| {
             s.trim_start()
@@ -209,7 +227,7 @@ pub(super) fn battery(p: &Probe) -> io::Result<Value> {
         return Ok(Value::Null);
     }
     Ok(
-        json!({"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
+        json!({"battery_id":1,"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
     )
 }
 

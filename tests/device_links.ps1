@@ -1,0 +1,67 @@
+# Synthetic CIM rows only. Deliberately reverse provider order.
+$ErrorActionPreference = 'Stop'
+$fixture = @{reads=0;swap=$false;duplicate=$false}
+function Get-PhysicalDisk {
+    [pscustomobject]@{SerialNumber='secretB';HealthStatus='Warning';Size=200}
+    [pscustomobject]@{SerialNumber='secretA';HealthStatus='Healthy';Size=100}
+}
+function Get-CimInstance($ClassName,$Namespace,$Filter,$OperationTimeoutSec) {
+    switch ($ClassName) {
+        Win32_DiskDrive {
+            $fixture.reads++
+            $key = if ($fixture.swap -and $fixture.reads -gt 1) { 'new' } else { 'secretA' }
+            [pscustomobject]@{Index=0;SerialNumber=$key;PNPDeviceID='hiddenA';Size=100}
+            [pscustomobject]@{Index=1;SerialNumber='secretB';PNPDeviceID='hiddenB';Size=200}
+        }
+        Win32_DiskPartition {
+            [pscustomobject]@{DiskIndex=1;DeviceID='partB';Size=180}
+            [pscustomobject]@{DiskIndex=0;DeviceID='partA';Size=80}
+        }
+        Win32_LogicalDisk { [pscustomobject]@{DeviceID='V:';Size=260;FreeSpace=50} }
+        Win32_LogicalDiskToPartition {
+            foreach ($key in 'partA','partB') {
+                [pscustomobject]@{Antecedent=@{DeviceID=$key};Dependent=@{DeviceID='V:'}}
+            }
+        }
+        MSStorageDriver_FailurePredictStatus { [pscustomobject]@{InstanceName='hiddenB_0';PredictFailure=$true} }
+        Win32_Battery {
+            [pscustomobject]@{EstimatedChargeRemaining=80;PNPDeviceID='hiddenA'}
+            [pscustomobject]@{EstimatedChargeRemaining=90;PNPDeviceID='hiddenB'}
+        }
+        BatteryStaticData {
+            [pscustomobject]@{InstanceName='hiddenB_0';DesignedCapacity=200}
+            [pscustomobject]@{InstanceName='hiddenA_0';DesignedCapacity=100}
+        }
+        BatteryFullChargedCapacity {
+            [pscustomobject]@{InstanceName='hiddenA_0';FullChargedCapacity=70}
+            [pscustomobject]@{InstanceName='hiddenB_0';FullChargedCapacity=150}
+        }
+        BatteryCycleCount {
+            [pscustomobject]@{InstanceName='hiddenB_0';CycleCount=21}
+            if ($fixture.duplicate) { [pscustomobject]@{InstanceName='hiddenB_0';CycleCount=25} }
+        }
+        default { throw "unexpected class $ClassName" }
+    }
+}
+function Snapshot($topic) {
+    $env:MENDLAN_TOPIC=$topic
+    $Error.Clear()
+    $raw = & "$PSScriptRoot/../src/diagnostics/inspect.ps1"
+    if ($Error.Count -and !$fixture.swap) { throw "$($Error[0].Exception.Message) $($Error[0].ScriptStackTrace)" }
+    if ($raw -match 'hidden|secret|partA|partB|V:') { throw 'private key exposed' }
+    $raw | ConvertFrom-Json
+}
+$d=Snapshot health
+if (!$d.volumes) { throw ($d | ConvertTo-Json -Depth 5) }
+if ($d.volumes[0].partition_ids.Count -ne 2 -or $d.partitions[0].disk_id -ne 2 -or $d.partitions[1].disk_id -ne 1) { throw 'spanned volume' }
+if ($d.disks[0].disk_id -ne 2 -or !$d.physical_disks[1].smart_predict_failure -or $null -ne $d.physical_disks[0].smart_predict_failure) { throw 'health mapping' }
+$fixture.reads=0
+$fixture.swap=$true
+$d=Snapshot health
+if ($d.physical_disks -or $d.disks[0].disk_id -or $d.issues -notcontains 'disk_topology_changed') { throw "hot swap $($fixture.reads) $($d | ConvertTo-Json -Depth 5)" }
+$fixture.swap=$false
+$b=Snapshot battery
+if ($b.batteries[0].full_mwh -ne 70 -or $b.batteries[0].design_mwh -ne 100 -or $null -ne $b.batteries[0].cycles -or $b.batteries[1].cycles -ne 21 -or $b.batteries[1].charge_percent -ne 90) { throw "multi battery $($b | ConvertTo-Json -Depth 5)" }
+$fixture.duplicate=$true
+$b=Snapshot battery
+if ($null -ne $b.batteries[1].cycles -or $b.cycles.Count -ne 2 -or $b.issues -notcontains 'battery_links_partial') { throw 'ambiguous cycles' }
