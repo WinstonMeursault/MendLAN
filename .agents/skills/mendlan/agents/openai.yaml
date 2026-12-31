@@ -1,0 +1,4 @@
+interface:
+  display_name: "MendLAN"
+  short_description: "现场配对、分析脱敏诊断证据并生成可追溯的电脑维修报告"
+  default_prompt: "使用 $mendlan 分析已授权电脑的脱敏诊断报告，标注事件时间与证据，先不要修改系统。"

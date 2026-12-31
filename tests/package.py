@@ -1,7 +1,11 @@
 """Check architecture detection without executing foreign binaries."""
 import struct
 import unittest
-from scripts.package import identify
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from scripts.package import identify, package_skill
 
 
 class ArchitectureTests(unittest.TestCase):
@@ -24,3 +28,16 @@ class ArchitectureTests(unittest.TestCase):
         for data in [b"", b"\xca\xfe\xba\xbe", bytes(64)]:
             with self.assertRaises(ValueError):
                 identify(data)
+
+
+class SkillTests(unittest.TestCase):
+    def test_skill_archive(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "skill.zip"
+            package_skill(path)
+            with ZipFile(path) as archive:
+                self.assertEqual(set(archive.namelist()), {
+                    "mendlan/SKILL.md", "mendlan/agents/openai.yaml", "mendlan/LICENSE"
+                })
+                self.assertEqual(archive.read("mendlan/SKILL.md"),
+                                 Path(".agents/skills/mendlan/SKILL.md").read_bytes())

@@ -59,7 +59,8 @@ pub fn request(mut channel: Session, hours: u16) -> io::Result<Report> {
         }
         data.extend(part);
     }
-    let report = serde_json::from_slice(&data)?;
+    let report =
+        serde_json::from_slice(&data).map_err(|_| io::Error::other("invalid diagnostic report"))?;
     channel.send(b"received")?;
     Ok(report)
 }

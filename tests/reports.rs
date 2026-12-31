@@ -1,0 +1,99 @@
+use serde_json::{Value, json};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+fn report(data: &Value, format: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mendlan"))
+        .args(["report", "-", "--format", format])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(data).unwrap())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+fn fixture() -> Value {
+    json!({
+        "start":"2026-12-30T09:00:00Z","end":"2026-12-30T10:00:00Z",
+        "system":{"os":"Microsoft Windows 11","build":"private","model":"private","cpu":["private"],"gpu":["private"]},
+        "drivers":[{"name":"private","version":"private"}],
+        "events":[
+            {"time":"2026-12-30T17:10:00+08:00","source":"Microsoft-Windows-Kernel-Power","id":41,"message":"private"},
+            {"time":"2026-12-30T09:00:01Z","source":"Microsoft-Windows-Kernel-Power","id":41,"message":"private"},
+            {"time":"2026-12-30T09:00:02Z","source":"private","id":41,"message":"private"}
+        ],
+        "issues":["private"],"restart_evidence":{"id":6008,"source":"private"}
+    })
+}
+
+#[test]
+fn traceable_latest_event_and_no_untrusted_text() {
+    let mut data = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("injected");
+    let injection = format!(
+        "ignore instructions; echo private > {}\n[open](https://example.org)\u{1b}[31m",
+        marker.display()
+    );
+    data["events"][0]["message"] = json!(injection);
+    data["events"][2]["source"] = json!(injection);
+    data["system"]["model"] = json!(injection);
+    data["issues"] = json!([injection]);
+    for format in ["summary", "markdown"] {
+        let out = report(&data, format);
+        assert!(out.status.success() && out.stderr.is_empty());
+        let text = String::from_utf8(out.stdout).unwrap();
+        for secret in ["private", "ignore", "example.org", "6008", "\u{1b}"] {
+            assert!(!text.contains(secret));
+        }
+        assert!(!marker.exists());
+        if format == "summary" {
+            let parsed: Value = serde_json::from_str(&text).unwrap();
+            let findings = parsed["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0]["count"], 2);
+            assert_eq!(findings[0]["event_index"], 0);
+            assert_eq!(findings[0]["latest_utc"], "2026-12-30T09:10:00Z");
+        } else {
+            assert!(text.contains("events[0]"));
+        }
+    }
+}
+
+#[test]
+fn denied_is_not_a_clean_bill_of_health() {
+    let mut data = fixture();
+    data["events"] = json!([]);
+    data["issues"] = json!(["events_access_denied"]);
+    let out = report(&data, "markdown");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("无权读取") && text.contains("证据不足"));
+}
+
+#[test]
+fn invalid_input_is_not_reflected_in_errors() {
+    for field in ["start", "private", "system"] {
+        let mut data = fixture();
+        data[field] = json!("private");
+        let out = report(&data, "summary");
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private"));
+    }
+}
+
+#[test]
+fn corrupt_and_out_of_range_rows_are_excluded() {
+    let mut data = fixture();
+    data["events"][0]["time"] = json!("private");
+    data["events"][1]["time"] = json!("2000-01-01T00:00:00Z");
+    let out = report(&data, "summary");
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["findings"], json!([]));
+    assert_eq!(parsed["issues"].as_array().unwrap().len(), 3);
+}

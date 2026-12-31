@@ -1,10 +1,43 @@
 # MendLAN
 
-面向现场维修的便携式局域网工具。v0.4 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+面向现场维修的便携式局域网工具。v0.5 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+
+## 现场快速开始
+
+1. 待修机在可信局域网中运行 `.\mendlan.exe serve 192.168.1.25:49761 --announce`。把示例地址换成本机实际网卡地址。macOS 和 Linux 使用 `./mendlan`。
+2. 主控运行 `./mendlan discover`，将 JSON 数组中的候选地址与机主屏幕核对。程序不主动连接候选设备。
+3. 主控运行 `./mendlan connect 192.168.1.25:49761 --hours 24 --format summary`。现场核对两端全部五组字符，均匹配时双方各自输入 `YES`。主控输出脱敏 JSON。
+4. 向机主交付中文报告时可将上一步的 `summary` 换为 `markdown`。需要两种格式且要引用同一次采集时，请在获得许可后保存一份原始 JSON，再按下文离线转换。
+
+### 发现不到设备
+
+只有加了 `--announce` 的只读监听会公告。等待期间每约 700 毫秒向所选私有 IPv4 网络发送 UDP 49760 公告，使用组播 239.255.77.76 和可用的子网广播。负载仅包含固定服务标识和 TCP 端口，同网段能看到发送端 IP。收到首个 TCP 连接后停止公告。公告不证明设备身份，也不授予访问权限。
+
+默认收听 3 秒，可用 `./mendlan discover --seconds 5 --interface 192.168.1.30` 指定主控机网卡。公告可能被热点、VPN 或防火墙过滤，空数组并不证明设备离线。可直接使用机主提供的地址和端口。IPv6 仅支持手动连接。若直连也失败，检查热点客户端隔离、网卡和防火墙，必要时换用其他可信局域网或网线。若批准已过期或连接被其他设备占用，重新启动监听并重新核对配对码。
+
+### 脱敏报告与 Codex
+
+`diagnose` 与 `connect` 默认保留原始 JSON 输出。指定 `--format summary` 或 `--format markdown` 时，输出仅包含平台类别、UTC 时间、统计、采集限制及固定事件规则的结果。不会转抄日志正文、路径、设备型号、驱动名称或未知来源。仍需保护时间和故障信息。
+
+**远程数据边界**　`connect` 在主控端脱敏。若原始数据不能离开待修机，请在待修机运行 `mendlan diagnose --hours 24 --format summary`。机主同意本地诊断不代表同意向在线 AI 分享信息。
+
+已有原始文件时，可在本地运行以下命令。只使用未占用的输出文件名，避免覆盖原件。
+
+```sh
+umask 077
+./mendlan report case.json --format summary > summary.json
+./mendlan report case.json > repair.md
+```
+
+`report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
+
+项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.5.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+
+> $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.4.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.5.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -31,9 +64,9 @@
 | 取回文件 | `offer` | `download` |
 | 授权任务 | `maintain` | `exec` |
 
-v0.4 沿用 v0.3 命令协议，双方均需使用 v0.3 或更新版本。v0.2 的诊断及文件传输协议保留。
+v0.5 沿用 v0.3 命令协议，双方均需使用 v0.3 或更新版本。v0.2 的诊断及文件传输协议保留。
 
-## 只读诊断
+## 保存原始只读诊断
 
 1. 两台设备接入同一可信局域网。在待修机上查看该网卡的 IPv4 地址，可用 Windows 的 `ipconfig`、macOS 的网络设置或 Linux 的 `ip addr`。下面用 `192.168.1.25` 举例，两端都要替换。
 2. 在待修电脑的 PowerShell 里运行以下命令。保持窗口打开。
@@ -119,7 +152,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v0.4.0
+python3 -B scripts/package.py target/artifacts target/dist/v0.5.0
 ```
 
-脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。
+脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。

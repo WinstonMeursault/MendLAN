@@ -29,6 +29,14 @@ def identify(data):
     raise ValueError("expected a single-architecture PE, ELF or Mach-O executable")
 
 
+def package_skill(output):
+    root = Path(".agents/skills/mendlan")
+    with zipfile.ZipFile(output, "x", zipfile.ZIP_DEFLATED) as archive:
+        for name in ("SKILL.md", "agents/openai.yaml"):
+            archive.write(root / name, "mendlan/" + name)
+        archive.write("LICENSE", "mendlan/LICENSE")
+
+
 def package(artifacts, out):
     metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
     version = json.loads(metadata)["packages"][0]["version"]
@@ -51,6 +59,7 @@ def package(artifacts, out):
             archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
             archive.write("LICENSE")
             archive.write("README.md")
+    package_skill(out / f"MendLAN-{tag}-codex-skill.zip")
     subprocess.run(["git", "archive", "--format=zip", f"--prefix=MendLAN-{version}/",
                     "-o", out / f"MendLAN-{tag}-source.zip", tag], check=True)
     with (out / "SHA256SUMS").open("x", encoding="ascii", newline="\n") as sums:
