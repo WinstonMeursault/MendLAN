@@ -69,6 +69,14 @@ impl Tasks {
         true
     }
 
+    pub fn cancel_commands(&mut self) {
+        for id in 1..=self.0.len() {
+            if self.0[id - 1].kind == "command" {
+                self.cancel(id);
+            }
+        }
+    }
+
     pub fn cancel_all(&mut self) {
         for id in 1..=self.0.len() {
             self.cancel(id);

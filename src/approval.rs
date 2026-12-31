@@ -4,7 +4,7 @@ use std::io;
 
 pub struct ApprovedCommand(String);
 
-fn validate(text: &str) -> io::Result<()> {
+pub fn validate(text: &str) -> io::Result<()> {
     // Avoid control sequences, hidden formatting and bidirectional overrides
     // in the local review prompt. This is not a shell safety classifier.
     if text.trim().is_empty()

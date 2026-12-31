@@ -77,3 +77,61 @@ with ExitStack() as cleanup:
         assert sock.connect_ex(("127.0.0.1", int(address.split(":")[1]))) != 0
 
 print("One pairing, two redacted diagnoses, pause, resume, close and port closure passed")
+
+
+def submit(host, client, cmd):
+    send(client, "exec " + cmd)
+    ticket = event(client, "proposed")["ticket"]
+    assert prompt(host, b">>> ") == b">>> " + cmd.encode()
+    confirmation = prompt(host, b"Type RUN").split(b" or deny")[0][5:].decode()
+    assert confirmation in (f"RUN {ticket}", f"RUN ADMIN {ticket}")
+    send(host, confirmation)
+    pending = event(client, "status")["review"]["pending"]
+    assert pending == {"ticket": ticket, "line": cmd, "waiting_for": "operator"}
+    send(client, confirmation)
+    return event(client, "started")["id"]
+
+
+with ExitStack() as cleanup:
+    host, client, _ = pair(cleanup)
+    send(client, "exec echo denied")
+    assert event(client, "rejected")["reason"] == "read_only"
+    send(host, "review")
+    status = event(client, "status")["review"]
+    assert status["enabled"]
+    delay = "Start-Sleep 30" if status["shell"] == "Windows PowerShell" else "sleep 30"
+    first = submit(host, client, delay)
+    second = submit(host, client, "echo ready")
+    assert first != second
+    done = event(client, "completed")
+    assert done["id"] == second and done["result"]["stdout"].strip() == "ready"
+    assert not done["result"]["truncated"] and done["result"]["exit_code"] == 0
+    send(client, f"cancel {first}")
+    event(client, "cancelling")
+    assert event(client, "cancelled")["id"] == first
+    send(client, "exec echo declined")
+    ticket = event(client, "proposed")["ticket"]
+    assert prompt(host, b">>> ") == b">>> echo declined"
+    send(host, f"deny {ticket}")
+    assert event(client, "status")["review"]["pending"] is None
+    third = submit(host, client, delay)
+    send(host, "readonly")
+    messages = [json.loads(client.stdout.readline()) for _ in range(2)]
+    assert any(m["event"] == "cancelled" and m["id"] == third for m in messages)
+    assert any(m["event"] == "status" and not m["review"]["enabled"] for m in messages)
+    send(client, "exec echo denied")
+    event(client, "rejected")
+    send(client, "close")
+    event(client, "closed")
+    assert host.wait(timeout=8) == client.wait(timeout=8) == 0
+
+print("Dual review, concurrent jobs, targeted cancellation and command revocation passed")
+
+with ExitStack() as cleanup:
+    host, client, _ = pair(cleanup)
+    send(host, "review")
+    info = event(client, "status")
+    submit(host, client, "Start-Sleep 30" if info["review"]["shell"] == "Windows PowerShell" else "sleep 30")
+    client.kill()
+    assert host.wait(timeout=8) != 0
+print("Disconnect closed the host during an active task")

@@ -1,6 +1,7 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
+mod review;
 mod tasks;
-use crate::{approve, diagnostics, listen};
+use crate::{approve, diagnostics, jobs, listen, privilege};
 use mendlan::session::{Purpose, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +25,8 @@ enum Request {
     Close,
     Diagnose { hours: u16 },
     Cancel { id: usize },
+    Propose { line: String },
+    Confirm { ticket: u32, admin: bool },
 }
 
 fn input() -> Receiver<String> {
@@ -50,14 +53,16 @@ struct Host {
     expires: Instant,
     paused: bool,
     tasks: Tasks,
+    review: review::Review,
 }
 
 impl Host {
-    fn new(lifetime: Duration) -> Self {
+    fn new(lifetime: Duration, admin: bool) -> Self {
         Self {
             expires: Instant::now() + lifetime,
             paused: false,
             tasks: Tasks::default(),
+            review: review::Review::new(admin),
         }
     }
 
@@ -65,14 +70,23 @@ impl Host {
         match line.trim() {
             "pause" => {
                 self.paused = true;
+                self.review.revoke();
                 self.tasks.cancel_all();
             }
             "resume" => self.paused = false,
-            "status" => (),
+            "review" if !self.paused => self.review.enabled = true,
+            "readonly" => {
+                self.review.revoke();
+                self.tasks.cancel_commands();
+            }
+            "status" | "jobs" => (),
             "close" => return false,
+            _ if self.review.owner(line.trim()) => (),
             _ => match parse(line) {
                 Some(Request::Cancel { id }) if self.tasks.cancel(id) => (),
-                _ => eprintln!("Owner: pause | resume | cancel ID | status | close"),
+                _ => eprintln!(
+                    "Owner: pause | resume | review | readonly | cancel ID | status | close"
+                ),
             },
         }
         eprintln!("Local: {}", self.status());
@@ -80,7 +94,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","paused":self.paused,"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
@@ -90,6 +104,15 @@ impl Host {
             }
             Request::Cancel { id } => json!({"event":"rejected","reason":"not_running","id":id}),
             _ if self.paused => json!({"event":"rejected","reason":"paused"}),
+            Request::Propose { line } => self.review.propose(line),
+            Request::Confirm { ticket, admin } => {
+                let Some(line) = self.review.confirm(ticket, admin) else {
+                    return json!({"event":"rejected","reason":"not_approved","ticket":ticket});
+                };
+                self.tasks.start("command", self.expires, move |cancel| {
+                    jobs::attended(&line, cancel)
+                })
+            }
             Request::Diagnose { hours } if (1..=720).contains(&hours) => {
                 eprintln!("Read-only diagnosis requested ({hours} h)");
                 self.tasks.start("diagnose", self.expires, move |cancel| {
@@ -106,6 +129,7 @@ impl Host {
             let frame = session.receive()?;
             let request: Request = serde_json::from_slice(&frame)
                 .map_err(|_| io::Error::other("invalid session request"))?;
+            changed |= self.review.expire();
             let mut closing = matches!(request, Request::Close) || Instant::now() >= self.expires;
             for _ in 0..8 {
                 match input.try_recv() {
@@ -144,20 +168,46 @@ impl Host {
 }
 
 pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
+    let admin = privilege::elevated()?;
     let socket = listen(address)?;
     eprintln!(
         "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries (1-720 h). Keep this console open.",
         lifetime.as_secs() / 60
     );
+    eprintln!(
+        "Commands disabled. Local shell: {}. Privilege: {}",
+        jobs::local_shell(),
+        if admin {
+            "ADMINISTRATOR / ROOT"
+        } else {
+            "standard"
+        }
+    );
     let session = pair(socket, false)?;
-    eprintln!("Session ready. Owner: pause | resume | cancel ID | status | close");
-    let result = Host::new(lifetime).serve(session, input());
+    eprintln!(
+        "Session ready. Owner: pause | resume | review | readonly | cancel ID | status | close"
+    );
+    let result = Host::new(lifetime, admin).serve(session, input());
     eprintln!("Session ended. Pair again to reconnect.");
     result
 }
 
 fn parse(line: &str) -> Option<Request> {
+    if let Some(text) = line.strip_prefix("exec ") {
+        mendlan::approval::validate(text).ok()?;
+        return Some(Request::Propose {
+            line: text.to_string(),
+        });
+    }
     match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["RUN", ticket] => Some(Request::Confirm {
+            ticket: ticket.parse().ok()?,
+            admin: false,
+        }),
+        ["RUN", "ADMIN", ticket] => Some(Request::Confirm {
+            ticket: ticket.parse().ok()?,
+            admin: true,
+        }),
         ["status" | "jobs"] => Some(Request::Status),
         ["close"] => Some(Request::Close),
         ["diagnose"] => Some(Request::Diagnose { hours: 24 }),
@@ -175,7 +225,7 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true)?;
     let input = input();
-    eprintln!("Session ready. Operator: diagnose [HOURS] | jobs | cancel ID | close");
+    eprintln!("Session ready. Operator: diagnose [HOURS] | jobs | cancel ID | exec LINE | close");
     loop {
         let request = match input.recv_timeout(POLL) {
             Ok(line) => parse(&line).unwrap_or_else(|| {
@@ -189,6 +239,17 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
         let events: Vec<Value> = serde_json::from_slice(&session.receive()?)
             .map_err(|_| io::Error::other("invalid session response"))?;
         for event in events {
+            if event["event"] == "status" && event["review"]["pending"]["waiting_for"] == "operator"
+            {
+                let word = if event["review"]["admin"] == true {
+                    "RUN ADMIN"
+                } else {
+                    "RUN"
+                };
+                eprintln!(
+                    "Check the exact command, privilege and shell in the status below. Confirm with {word} TICKET within 60 seconds. Output may be sensitive."
+                );
+            }
             writeln!(io::stdout(), "{event}")?;
             if event["event"] == "closed" {
                 return Ok(());
@@ -203,7 +264,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_owner_changes_permissions() {
-        let mut host = Host::new(Duration::from_secs(10));
+        let mut host = Host::new(Duration::from_secs(10), false);
         assert!(host.owner("pause") && host.paused);
         assert!(parse("resume").is_none());
         assert_eq!(
@@ -229,7 +290,7 @@ mod tests {
                 drop(tx);
                 Duration::from_secs(120)
             };
-            let worker = thread::spawn(move || Host::new(lifetime).serve(host, rx));
+            let worker = thread::spawn(move || Host::new(lifetime, false).serve(host, rx));
             client.send(br#"{"action":"status"}"#).unwrap();
             assert_eq!(client.receive().unwrap(), br#"[{"event":"closed"}]"#);
             worker.join().unwrap().unwrap();

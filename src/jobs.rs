@@ -68,17 +68,25 @@ fn cancel_on_enter(socket: TcpStream) {
     });
 }
 
-pub fn host(address: SocketAddr, timeout: u64, admin: bool) -> io::Result<()> {
-    let socket = listen(address)?;
-    eprintln!("Review one command after pairing. Limit: {timeout} seconds.");
-    let mut session = Session::pair_for(socket.try_clone()?, false, Purpose::Command, approve)?;
-    let platform = if cfg!(windows) {
+fn local_platform() -> u8 {
+    if cfg!(windows) {
         1
     } else if cfg!(target_os = "macos") {
         2
     } else {
         3
-    };
+    }
+}
+
+pub(crate) fn local_shell() -> &'static str {
+    context(&[local_platform(), 0]).unwrap().0
+}
+
+pub fn host(address: SocketAddr, timeout: u64, admin: bool) -> io::Result<()> {
+    let socket = listen(address)?;
+    eprintln!("Review one command after pairing. Limit: {timeout} seconds.");
+    let mut session = Session::pair_for(socket.try_clone()?, false, Purpose::Command, approve)?;
+    let platform = local_platform();
     let frame = [platform, u8::from(admin)];
     let (shell, _) = context(&frame)?;
     session.send(&frame)?;
@@ -110,12 +118,11 @@ fn pipe(mut input: impl Read + Send + 'static, tag: u8, tx: mpsc::SyncSender<io:
     });
 }
 
-fn run(
-    session: &mut Session,
-    socket: &TcpStream,
+type JobOutput = mpsc::Receiver<io::Result<Vec<u8>>>;
+
+fn spawn(
     mut command: Command,
-    limit: Duration,
-) -> io::Result<i32> {
+) -> io::Result<(Box<dyn process_wrap::std::ChildWrapper>, JobOutput)> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -129,6 +136,52 @@ fn run(
     let (tx, rx) = mpsc::sync_channel(8);
     pipe(child.stdout().take().unwrap(), 1, tx.clone());
     pipe(child.stderr().take().unwrap(), 2, tx);
+    Ok((child, rx))
+}
+
+// Session results stay small enough for two simultaneous completions in a Noise frame.
+// Continue draining both pipes after truncation so verbose commands cannot block.
+pub(crate) fn attended(line: &str, cancel: &dyn Fn() -> bool) -> io::Result<serde_json::Value> {
+    const CAP: usize = 2048;
+    if cancel() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let (mut child, rx) = spawn(native_command(line)?)?;
+    let mut output = [Vec::new(), Vec::new()];
+    let mut truncated = false;
+    loop {
+        if cancel() {
+            child.kill()?;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match rx.recv_timeout(Duration::from_millis(75)) {
+            Ok(frame) => {
+                let data = frame?;
+                let buf = &mut output[usize::from(data[0] - 1)];
+                let n = (data.len() - 1).min(CAP - buf.len());
+                truncated |= n < data.len() - 1;
+                buf.extend_from_slice(&data[1..1 + n]);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(serde_json::json!({"exit_code":status.code().unwrap_or(1),
+                        "stdout":String::from_utf8_lossy(&output[0]),
+                        "stderr":String::from_utf8_lossy(&output[1]),"truncated":truncated}));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn run(
+    session: &mut Session,
+    socket: &TcpStream,
+    command: Command,
+    limit: Duration,
+) -> io::Result<i32> {
+    let (mut child, rx) = spawn(command)?;
     let start = Instant::now();
     let mut heartbeat = start;
     socket.set_write_timeout(Some(Duration::from_secs(10)))?;
