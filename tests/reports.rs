@@ -97,3 +97,29 @@ fn corrupt_and_out_of_range_rows_are_excluded() {
     assert_eq!(parsed["findings"], json!([]));
     assert_eq!(parsed["issues"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn hardware_versions_and_timeline_without_personal_labels() {
+    let mut data = fixture();
+    data["system"]["build"] = json!("26100");
+    data["system"]["cpu"] = json!(["Intel(R) Core(TM) i7-12700H"]);
+    data["system"]["gpu"] = json!([
+        "NVIDIA GeForce RTX 4060",
+        "NVIDIA /Users/private",
+        "private"
+    ]);
+    data["system"]["memory_bytes"] = json!(17179869184u64);
+    data["drivers"] = json!([{"name":"NVIDIA GeForce RTX 4060","version":"32.0.15.6094"},
+        {"name":"private","version":"3.1"},{"name":"Intel test","version":"private"}]);
+    let out = report(&data, "summary");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["hardware"]["gpu"], json!(["NVIDIA GeForce RTX 4060"]));
+    assert_eq!(v["hardware"]["build"], "26100");
+    assert_eq!(v["hardware"]["drivers"][0]["version"], "32.0.15.6094");
+    assert_eq!(v["timeline"].as_array().unwrap().len(), 2);
+    assert_eq!(v["timeline"][0]["event_index"], 1);
+    for format in ["summary", "markdown"] {
+        let text = String::from_utf8(report(&data, format).stdout).unwrap();
+        assert!(text.contains("RTX 4060") && !text.contains("private"));
+    }
+}

@@ -2,7 +2,9 @@
 pub mod gui;
 mod review;
 mod tasks;
+use crate::diagnostics::inspect::{Topic, inspect};
 use crate::{approve, diagnostics, jobs, listen_with, privilege};
+use clap::ValueEnum;
 use mendlan::session::{Purpose, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +27,7 @@ enum Request {
     Status,
     Close,
     Diagnose { hours: u16 },
+    Inspect { topic: Topic },
     Cancel { id: usize },
     Propose { line: String },
     Confirm { ticket: u32, admin: bool },
@@ -99,7 +102,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
@@ -117,6 +120,12 @@ impl Host {
                 self.tasks.start("command", self.expires, move |cancel| {
                     jobs::attended(&line, cancel)
                 })
+            }
+            Request::Inspect { topic } => {
+                let kind = topic.name();
+                eprintln!("Read-only inspection requested ({kind})");
+                self.tasks
+                    .start(kind, self.expires, move |cancel| inspect(topic, &cancel))
             }
             Request::Diagnose { hours } if (1..=720).contains(&hours) => {
                 eprintln!("Read-only diagnosis requested ({hours} h)");
@@ -184,7 +193,7 @@ pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Resu
     let admin = privilege::elevated()?;
     let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
-        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries (1-720 h). Keep this console open.",
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, crash metadata and event times (1-720 h). Keep this console open.",
         lifetime.as_secs() / 60
     );
     eprintln!(
@@ -229,7 +238,12 @@ fn parse(line: &str) -> Option<Request> {
             ticket: ticket.parse().ok()?,
             admin: true,
         }),
-        ["status" | "jobs"] => Some(Request::Status),
+        ["inspect", name] | [name] if Topic::from_str(name, false).is_ok() => {
+            Some(Request::Inspect {
+                topic: Topic::from_str(name, false).ok()?,
+            })
+        }
+        ["status" | "jobs" | "capabilities"] => Some(Request::Status),
         ["close"] => Some(Request::Close),
         ["diagnose"] => Some(Request::Diagnose { hours: 24 }),
         ["diagnose", h] => Some(Request::Diagnose {
@@ -246,8 +260,11 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true, approve)?;
     let mut initial = true;
+    let mut available = Vec::<String>::new();
     let input = input();
-    eprintln!("Session ready. Operator: diagnose [HOURS] | jobs | cancel ID | exec LINE | close");
+    eprintln!(
+        "Session ready. Operator: diagnose [HOURS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
+    );
     loop {
         let request = if initial {
             initial = false;
@@ -262,10 +279,23 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
                 Err(mpsc::RecvTimeoutError::Disconnected) => Request::Close,
             }
         };
+        let request = match request {
+            Request::Inspect { topic } if !available.iter().any(|name| name == topic.name()) => {
+                println!(
+                    "{}",
+                    json!({"event":"rejected","reason":"unsupported","topic":topic})
+                );
+                Request::Poll
+            }
+            other => other,
+        };
         session.send(&serde_json::to_vec(&request)?)?;
         let events: Vec<Value> = serde_json::from_slice(&session.receive()?)
             .map_err(|_| io::Error::other("invalid session response"))?;
         for event in events {
+            if event["event"] == "status" {
+                available = serde_json::from_value(event["inspect"].clone()).unwrap_or_default();
+            }
             if event["event"] == "status" && event["review"]["pending"]["waiting_for"] == "operator"
             {
                 let word = if event["review"]["admin"] == true {
@@ -294,6 +324,13 @@ mod tests {
         let mut host = Host::new(Duration::from_secs(10), false);
         assert!(host.owner("pause") && host.paused);
         assert!(parse("resume").is_none());
+        assert!(parse("inspect disk extra").is_none());
+        assert!(parse("inspect shell").is_none());
+        assert_eq!(host.handle(parse("battery").unwrap())["reason"], "paused");
+        assert!(
+            serde_json::from_str::<Request>(r#"{"action":"inspect","topic":"disk","path":"/"}"#)
+                .is_err()
+        );
         assert_eq!(
             host.handle(Request::Diagnose { hours: 1 })["reason"],
             "paused"

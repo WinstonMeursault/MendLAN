@@ -70,6 +70,98 @@ pub(super) fn collect(
     })
 }
 
+use super::{
+    hardware::{Hardware, version},
+    inspect::Topic,
+};
+use serde_json::json;
+
+pub(super) fn inspect(
+    topic: Topic,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    let p = Probe {
+        deadline,
+        cancelled,
+    };
+    Ok(match topic {
+        Topic::Hardware => {
+            let system = platform::system(&p)?;
+            let mut data = json!(Hardware::new(Some(&system), &[]));
+            data.as_object_mut().unwrap().remove("drivers");
+            data
+        }
+        Topic::Drivers => {
+            let drivers = platform::drivers(&p)?;
+            let mut versions = Vec::new();
+            for d in &drivers {
+                let Some(v) = d.version.as_deref().and_then(version) else {
+                    continue;
+                };
+                let name = d.name.as_str();
+                if name.len() <= 80
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    versions.push(json!({"module":name,"version":v}));
+                }
+            }
+            let count = versions.len();
+            versions.truncate(48);
+            json!({"loaded_count":drivers.len(),"versioned_count":count,"drivers":versions,"issues":["device_problem_codes_unsupported"]})
+        }
+        Topic::Disk => {
+            let df = p.read("/bin/df", &["-kP", "/"])?;
+            let line = df.lines().next_back().ok_or(io::ErrorKind::InvalidData)?;
+            let fields: Vec<_> = line.split_whitespace().rev().collect();
+            let bytes = |i: usize| {
+                fields
+                    .get(i)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .and_then(|n| n.checked_mul(1024))
+                    .ok_or(io::ErrorKind::InvalidData)
+            };
+            let mut data = json!({"system_volume_bytes":bytes(4)?,"free_bytes":bytes(2)?});
+            platform::disk(&p, &mut data);
+            data
+        }
+        Topic::Crash => {
+            #[cfg(target_os = "macos")]
+            let (folder, ext) = ("/Library/Logs/DiagnosticReports", "panic");
+            #[cfg(target_os = "linux")]
+            let (folder, ext) = ("/var/crash", "crash");
+            let mut count = 0;
+            let mut latest = None;
+            let entries = match std::fs::read_dir(folder) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(json!({"issue":"directory_unavailable"}));
+                }
+                Err(e) => return Err(e),
+            };
+            for entry in entries {
+                if cancelled() || Instant::now() >= deadline {
+                    break;
+                }
+                let entry = entry?;
+                if entry.path().extension() != Some(ext.as_ref()) || !entry.file_type()?.is_file() {
+                    continue;
+                }
+                count += 1;
+                if let Ok(t) = entry.metadata().and_then(|m| m.modified()) {
+                    latest = latest.max(Some(t));
+                }
+            }
+            json!({"file_type":ext,"count":count,"latest_modified_utc":latest.map(|t|utc(t.into()))})
+        }
+        Topic::System => platform::system_info(&p)?,
+        Topic::Battery => platform::battery(&p)?,
+        Topic::Performance => platform::performance(&p)?,
+        Topic::Network => unreachable!(),
+    })
+}
 #[cfg(test)]
 mod tests {
     #[test]

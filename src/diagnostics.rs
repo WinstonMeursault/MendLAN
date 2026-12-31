@@ -1,3 +1,5 @@
+mod hardware;
+pub mod inspect;
 pub mod report;
 #[cfg(unix)]
 mod unix;
@@ -66,6 +68,12 @@ pub fn collect_until(hours: u16, cancelled: impl Fn() -> bool) -> io::Result<Rep
             "hours must be 1..720",
         ));
     }
+    if cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "collection cancelled",
+        ));
+    }
     let deadline = Instant::now() + Duration::from_secs(75);
     #[cfg(unix)]
     {
@@ -95,9 +103,22 @@ fn capture(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Vec<u8>> {
-    if cancelled() || Instant::now() >= deadline {
-        return Err(io::Error::other("collection cancelled or timed out"));
-    }
+    let check = || {
+        if cancelled() {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "collection cancelled",
+            ))
+        } else if Instant::now() >= deadline {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "collection timed out",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
     let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -111,10 +132,10 @@ fn capture(
     });
 
     let status = loop {
-        if cancelled() || Instant::now() >= deadline {
+        if let Err(error) = check() {
             let _ = child.kill();
             child.wait()?;
-            return Err(io::Error::other("collection cancelled or timed out"));
+            return Err(error);
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -124,7 +145,10 @@ fn capture(
     let bytes = reader
         .join()
         .map_err(|_| io::Error::other("collector pipe failed"))??;
-    if !status.success() || bytes.len() > 4 * 1024 * 1024 {
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    if !status.success() {
         return Err(io::Error::other("diagnostics failed or exceeded limit"));
     }
     Ok(bytes)
@@ -157,6 +181,18 @@ mod tests {
         });
         assert_eq!(report.json()["restart_evidence"]["id"], 6008);
         assert_eq!(report.json()["events"][0]["message"], "异常重启");
+    }
+    #[test]
+    fn one_shot_interrupt_is_not_a_timeout() {
+        let signal = std::cell::Cell::new(true);
+        let mut cmd = Command::new("invalid-collector");
+        let err = capture(&mut cmd, Instant::now() + Duration::from_secs(5), &|| {
+            signal.replace(false)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        let err = capture(&mut cmd, Instant::now(), &|| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
     #[test]
     fn revoked_collection_returns_no_report() {

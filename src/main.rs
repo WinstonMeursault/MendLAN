@@ -75,6 +75,8 @@ enum Action {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=15))]
         seconds: u64,
     },
+    /// Read one local diagnostic snapshot without collecting a full report
+    Inspect { topic: diagnostics::inspect::Topic },
     /// Show the local build target
     Info,
     /// Redact a saved diagnostic JSON file (use - for stdin)
@@ -213,6 +215,16 @@ fn main() -> io::Result<()> {
         Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Report { input, format } => report::load(&input)?.emit(Some(format))?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
+        Action::Inspect { topic } => match diagnostics::inspect::inspect(topic, &|| false) {
+            Ok(data) => println!("{data}"),
+            Err(e) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"topic":topic,"error":diagnostics::inspect::reason(&e)})
+                );
+                std::process::exit(1)
+            }
+        },
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         Action::Discover {
             interface,
