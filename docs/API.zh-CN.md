@@ -1,4 +1,4 @@
-# MendLAN v1.1.0 命令行与会话 API
+# MendLAN v1.2.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -73,15 +73,19 @@ mendlan inspect TOPIC
 
 - `diagnose` 在本机采集。`serve` 等待单次诊断请求，`--announce` 允许普通 `discover` 发现。主控运行 `connect`。机主可在采集中按回车撤销。网络传输的单次报告上限为 4 MiB。H 范围 1–720 小时，默认 24。
 - `diagnose` 和 `connect` 默认输出包含事件正文的**原始 JSON**。`connect` 即使指定了格式，也会把原始数据传给主控后再转换。若只允许传摘要，请使用持续会话中的 `diagnose`。
-- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。会话 JSONL、摘要和 Markdown 均不能作为输入。
+- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。也可输入一份 `join --save` 会话 JSONL。摘要和 Markdown 不能作为输入。
 - `inspect` 返回含 `topic`、`platform`、`collected_utc` 和专项字段的 JSON 对象。单项限时 25 秒，最大 20 KiB。检查 `issue`、`issues`、缺失值和 null。本地失败时返回 `topic`、`error` 并以非零码退出。
 
 ```sh
 mendlan diagnose --hours 12 --format summary
 mendlan diagnose --hours 1 | mendlan report - --format markdown
 mendlan report case.json --format summary
+mendlan report case.jsonl > repair.md
+mendlan report case.jsonl --format summary
 mendlan inspect disk
 ```
+
+每份 JSONL 只处理一个会话，最多 32 条，每行最多 65535 字节，末行也须换行。拒绝重复任务号、混合会话、平台冲突、损坏或敏感记录。旧文件无法核实同平台来源，使用前请确认来自同一设备。结构化结果含 `platform`、`legacy_unverified` 和按文件顺序排列的 `records`。每项给出任务号、类型、所属检查、状态、记录时间、筛选后的 `data` 和重新计算的 `guidance`。未知来源和限制会归并显示。旧文件不会补造未保存的失败任务和时间。保存时间不代表故障时间。
 
 单次远程报告在机主端先执行第一行，再在主控端执行第二行。
 
@@ -99,7 +103,7 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `battery` | 可用的电量、循环次数、设计及满充容量。仅比较同一电池且单位一致的数据。 |
 | `performance` | CPU、内存和磁盘快照。Mac 磁盘采样使用首盘。 |
 | `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
-| `network` | 统计私有和链路本地 IPv4 地址数量，不探测其他设备。 |
+| `network` | 统计接口、私有与链路本地 IPv4 地址数量。检查默认网关和 DNS 配置，不返回地址，不发起外部探测。Unix 网关检查仅覆盖 IPv4。 |
 
 Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。
 
@@ -172,6 +176,8 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 | 输入方 | 指令 | 效果 |
 | --- | --- | --- |
 | 双方 | `status`、`jobs` | 查看剩余时间、权限、待审批请求和任务状态。已经完成的结果仅发送一次。 |
+| 主控 | `checkup [FOCUS]` | 启动一组只读检查，见下表。 |
+| 主控 | `cancel checkup` | 放弃排队项目并请求停止本组运行中的任务。 |
 | 主控 | `capabilities` | 同样返回状态，检查 `protocol`、`version`、`inspect` 和 `logs`。 |
 | 主控 | `diagnose`、`diagnose H` | 脱敏摘要，默认 24 小时，范围 1–720。这里不用 `--hours`，无原始输出选项。 |
 | 主控 | `inspect TOPIC` 或 `TOPIC` | 支持[八项专项查询](#read)的任一名称，例如直接输入 `disk`。 |
@@ -184,6 +190,23 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 | 双方 | `close` | 结束会话，再次连接须重新配对。 |
 
 每次会话最多启动 32 项任务，同时运行 2 项。忙时拒绝请求，不会排队。主控静默或消息尚未收全时，机主依然能在本地暂停、撤权和取消。`cancelling` 表示正在停止，`cancelled` 表示任务已停止。任务失败时 `status.tasks` 可含简化原因 `reason`。到期、标准输入关闭或断连也会结束会话。文件传输独立配对。协议 1 按能力声明启用可选功能。v1 主控兼容未声明协议号且基本格式有效的旧版状态。显式声明未知协议号会断开。版本号不表示已获授权。
+
+### 体检与专项
+
+仅在 v1.2 及以上的 `join` 主控中输入。每次运行一组，每项占用一个普通任务名额。保持会话打开，收到 `checkup_finished` 后再开始下一组。机主暂停会取消运行中的项目，恢复后继续尚未启动的项目。已取消项目不会自动重试。`cancel ID` 只停止单项。体检不提议命令、不传文件、不请求正文。
+
+| 指令 | 查询顺序 |
+| --- | --- |
+| `checkup` | system, hardware, disk, battery, performance, drivers, crash, network, diagnose 24 |
+| `checkup crash` | crash, diagnose 72, drivers |
+| `checkup gpu` | hardware, drivers, diagnose 48 |
+| `checkup slow` | performance, disk, hardware |
+| `checkup battery` | battery, performance |
+| `checkup disk` | disk, diagnose 72 |
+| `checkup network` | network, drivers |
+| `checkup app` | `logs --channel application --hours 24 --level info --id 1000,1001,1002 --limit 20`, crash, performance |
+
+应用通道仅 Windows 支持，其余平台跳过该项并继续。旧主机缺失能力时检查受限提示。配置存在不能证明能访问外网。主控输出 `checkup_started`、`checkup_progress`、`checkup_finished`，含 `focus` 和 `total`。进度和结束事件中的 `finished` 包含已结束及跳过项，`limited` 包含受限、失败、取消或跳过的项，`cancelled` 表示已请求整组取消。完成项附任务号和 `guidance`，分列观测、假设、建议。筛查提示包括 CPU ≥90%、可用内存或卷空间 <10%、同一电池满充容量低于设计值的 80%。单次采样不能确认根因。
 
 <a id="approve"></a>
 
@@ -266,4 +289,4 @@ mendlan download ADDRESS DESTINATION
 - v1.0.1 的原始报告、摘要和日志页增加 `coverage`。查看 `source`（system、application、kernel 或 unknown）、`from`、`to`、`count`（本次返回的事件数，并非匹配总数）、`truncated` 和 `issues`。报告另含 `driver_count`。没有截断标记不能证明有读取权限或日志完整留存。日志页顶层 `truncated` 也涵盖其他限制，单条正文截断看 `message_truncated`。
 - `events_limit`、`drivers_limit`、`restart_candidates_limit`、`before_limit`、`after_limit` 分别标明常规事件超过 100 条、驱动超过 512 项、Windows 重启候选超过 64 条、重启前后分别超过 50 条。Windows 先筛选来源和事件编号。摘要的 `timeline_truncated` 仅标记时间线展示超过 64 条。协议 1 的传输格式保持不变。旧版 `report` 可能拒绝含 `coverage` 的新原始 JSON，请使用新版。旧文件未记录的截断无法补推。
 - 原始报告包含 `start`、`end`、`system`、`drivers`、`events`、`issues` 及推导的 `restart_evidence`。摘要包含 `platform`、`start_utc`、`end_utc`、`hardware`、`driver_count`、`event_count`、`findings`、`timeline`、`issues`。`event_index` 是同一份原始报告中的零基事件下标。时间线仅保留最近 64 条已识别记录。
-- `--save` 对成功的摘要、专项和日志索引保存 `id`、`kind`、`result`。跳过失败任务、命令输出、正文页及检测到的敏感字段。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。
+- `--save` 对诊断摘要、专项和索引保存 `id`、`kind`、`result`、`event`、随机会话号 `session` 和主控保存时间 `recorded_utc`，体检项目另有 `focus`。已启动后失败或取消的只读任务仅记录状态与受限原因，结果为 null。跳过命令、正文页、未启动的请求和检测到的敏感内容。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。
