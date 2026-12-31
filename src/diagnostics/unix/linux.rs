@@ -140,3 +140,137 @@ fn cpu_identity_uses_only_model_fields() {
     assert!(arm.ends_with("implementer 0x41 part 0xd0c"));
     assert_eq!(cpu_name("processor : 0"), std::env::consts::ARCH);
 }
+
+pub(super) fn system_info(_: &Probe) -> io::Result<Value> {
+    let boot = field(&fs::read_to_string("/proc/stat")?, "btime", ' ')
+        .and_then(|v| v.parse().ok())
+        .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok());
+    let fw = fs::read_to_string("/sys/class/dmi/id/bios_version").unwrap_or_default();
+    Ok(
+        json!({"build":version(&fs::read_to_string("/proc/sys/kernel/osrelease")?),"boot_utc":boot.map(utc),"firmware":version(&fw)}),
+    )
+}
+
+pub(super) fn disk(_: &Probe, data: &mut Value) {
+    let disks: Vec<_> = fs::read_dir("/sys/block")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let model = fs::read_to_string(path.join("device/model")).ok()?;
+            let size = fs::read_to_string(path.join("size"))
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(512)?;
+            Some(json!({"bytes":size,"model":super::super::hardware::product(&model)}))
+        })
+        .take(16)
+        .collect();
+    data["disks"] = json!(disks);
+    data["issues"] = json!(["smart_unsupported"]);
+}
+
+pub(super) fn battery(_: &Probe) -> io::Result<Value> {
+    let mut batteries = vec![];
+    for entry in fs::read_dir("/sys/class/power_supply")? {
+        let path = entry?.path();
+        if fs::read_to_string(path.join("type"))
+            .unwrap_or_default()
+            .trim()
+            != "Battery"
+        {
+            continue;
+        }
+        let n = |k: &str| {
+            fs::read_to_string(path.join(k))
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        };
+        batteries.push(
+            json!({"charge_percent":n("capacity"),"cycles":n("cycle_count"),
+            "design_uwh":n("energy_full_design"),"full_uwh":n("energy_full"),
+            "design_uah":n("charge_full_design"),"full_uah":n("charge_full")}),
+        );
+        if batteries.len() == 8 {
+            break;
+        }
+    }
+    if batteries.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(json!({"batteries":batteries}))
+}
+
+fn counters() -> io::Result<(u64, u64, Option<u64>)> {
+    let stat = fs::read_to_string("/proc/stat")?;
+    let ticks: Vec<u64> = stat
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if ticks.len() < 5 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let disk = fs::read_to_string("/proc/diskstats").ok().and_then(|s| {
+        let mut sectors = s
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                let name = *fields.get(2)?;
+                if !["sd", "nvme", "vd", "mmcblk", "xvd"]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                    || !std::path::Path::new("/sys/block").join(name).exists()
+                {
+                    return None;
+                }
+                fields
+                    .get(5)?
+                    .parse::<u64>()
+                    .ok()?
+                    .checked_add(fields.get(9)?.parse().ok()?)
+            })
+            .peekable();
+        sectors.peek()?;
+        sectors.sum::<u64>().checked_mul(512)
+    });
+    Ok((ticks.iter().sum(), ticks[3] + ticks[4], disk))
+}
+
+pub(super) fn performance(p: &Probe) -> io::Result<Value> {
+    let start = Instant::now();
+    let (t, i, b) = counters()?;
+    for _ in 0..5 {
+        if (p.cancelled)() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (total, idle, bytes) = counters()?;
+    let dt = total.saturating_sub(t);
+    let cpu = (dt > 0).then(|| 100. * dt.saturating_sub(idle.saturating_sub(i)) as f64 / dt as f64);
+    let rate = bytes
+        .and_then(|v| v.checked_sub(b?))
+        .map(|d| d as f64 / start.elapsed().as_secs_f64());
+    let mem = fs::read_to_string("/proc/meminfo")?;
+    let kb = |key| {
+        field(&mem, key, ':')?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    };
+    Ok(
+        json!({"cpu_percent":cpu,"disk_bytes_per_second":rate,"total_memory_bytes":kb("MemTotal"),"available_memory_bytes":kb("MemAvailable")}),
+    )
+}

@@ -112,3 +112,91 @@ fn kernel_time_and_message() {
     assert_eq!(event.time, "2026-12-30T02:00:01.000000Z");
     assert_eq!(event.message, "测试");
 }
+
+pub(super) fn system_info(p: &Probe) -> io::Result<Value> {
+    let boot = p.read("/usr/sbin/sysctl", &["-n", "kern.boottime"])?;
+    let sec = boot
+        .split_once("sec = ")
+        .and_then(|(_, rest)| rest.split(',').next()?.parse().ok())
+        .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok());
+    Ok(
+        json!({"version":version(&p.read("/usr/bin/sw_vers",&["-productVersion"])?),
+        "build":version(&p.read("/usr/bin/sw_vers",&["-buildVersion"])?),"boot_utc":sec.map(utc)}),
+    )
+}
+
+pub(super) fn disk(p: &Probe, data: &mut Value) {
+    let info = p
+        .read("/usr/sbin/diskutil", &["info", "/"])
+        .unwrap_or_default();
+    let smart = info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("SMART Status:"))
+        .map(str::trim);
+    match smart {
+        Some("Verified" | "Failing") => data["smart_status"] = json!(smart),
+        _ => data["issues"] = json!(["smart_unavailable"]),
+    }
+}
+
+pub(super) fn battery(p: &Probe) -> io::Result<Value> {
+    let rows = p.read(
+        "/usr/sbin/ioreg",
+        &["-r", "-c", "AppleSmartBattery", "-w", "0"],
+    )?;
+    let number = |key: &str| {
+        rows.split(&format!("\"{key}\"")).skip(1).find_map(|s| {
+            s.trim_start()
+                .strip_prefix('=')?
+                .trim_start()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    let cycles = number("CycleCount");
+    let charge = number("CurrentCapacity").filter(|v| *v <= 100);
+    if cycles.is_none() && charge.is_none() {
+        return Ok(Value::Null);
+    }
+    Ok(
+        json!({"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
+    )
+}
+
+fn memory_bytes(s: &str) -> Option<u64> {
+    let (num, unit) = s.split_at_checked(s.len().checked_sub(1)?)?;
+    let shift = match unit {
+        "K" => 10,
+        "M" => 20,
+        "G" => 30,
+        "T" => 40,
+        _ => return None,
+    };
+    num.parse::<u64>().ok()?.checked_mul(1 << shift)
+}
+
+pub(super) fn performance(p: &Probe) -> io::Result<Value> {
+    let rows = p.read("/usr/bin/top", &["-l", "2", "-s", "1", "-n", "0"])?;
+    let last = |k: &str| rows.lines().rev().find_map(|l| l.strip_prefix(k));
+    let cpu = last("CPU usage:")
+        .and_then(|l| {
+            l.split_whitespace()
+                .rev()
+                .nth(1)?
+                .trim_end_matches('%')
+                .parse::<f64>()
+                .ok()
+        })
+        .map(|idle| 100. - idle);
+    let used = last("PhysMem:").and_then(|l| memory_bytes(l.split_whitespace().next()?));
+    let io = p
+        .read("/usr/sbin/iostat", &["-d", "-c", "2", "-w", "1"])
+        .unwrap_or_default();
+    let rate = io
+        .lines()
+        .next_back()
+        .and_then(|l| l.split_whitespace().nth(2)?.parse::<f64>().ok());
+    Ok(json!({"cpu_percent":cpu,"used_memory_bytes_approx":used,"first_disk_mb_per_second":rate}))
+}

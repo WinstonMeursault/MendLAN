@@ -15,6 +15,14 @@ pub(super) fn product(s: &str) -> Option<&str> {
     let s = s.trim();
     let vendor = [
         "Intel ",
+        "12th Gen Intel",
+        "13th Gen Intel",
+        "11th Gen Intel",
+        "14th Gen Intel",
+        "Neoverse",
+        "aarch64 implementer ",
+        "QEMU ",
+        "Ampere ",
         "Intel(",
         "AMD ",
         "Advanced Micro Devices ",

@@ -1,4 +1,5 @@
 mod hardware;
+pub mod inspect;
 pub mod report;
 #[cfg(unix)]
 mod unix;
@@ -97,7 +98,11 @@ fn capture(
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Vec<u8>> {
     if cancelled() || Instant::now() >= deadline {
-        return Err(io::Error::other("collection cancelled or timed out"));
+        return Err(if cancelled() {
+            io::ErrorKind::Interrupted.into()
+        } else {
+            io::ErrorKind::TimedOut.into()
+        });
     }
     let mut child = command
         .stdin(Stdio::null())
@@ -115,7 +120,11 @@ fn capture(
         if cancelled() || Instant::now() >= deadline {
             let _ = child.kill();
             child.wait()?;
-            return Err(io::Error::other("collection cancelled or timed out"));
+            return Err(if cancelled() {
+                io::ErrorKind::Interrupted.into()
+            } else {
+                io::ErrorKind::TimedOut.into()
+            });
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -125,7 +134,10 @@ fn capture(
     let bytes = reader
         .join()
         .map_err(|_| io::Error::other("collector pipe failed"))??;
-    if !status.success() || bytes.len() > 4 * 1024 * 1024 {
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    if !status.success() {
         return Err(io::Error::other("diagnostics failed or exceeded limit"));
     }
     Ok(bytes)
