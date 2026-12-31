@@ -1,6 +1,24 @@
 # MendLAN
 
-面向现场维修的便携式局域网工具。v0.3 支持 Windows x64、Apple Silicon Mac 和 Linux x86_64（优先 Ubuntu 24.04 LTS）。三端均可作为主控端和被控端。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+面向现场维修的便携式局域网工具。v0.4 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+
+## 选择下载包
+
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.4.0-windows-arm64.zip`。
+
+| 系统 | 设备或系统类型 | 包名后缀 |
+| --- | --- | --- |
+| Windows | Intel / AMD 64 位系统 | `windows-x86_64` |
+| Windows | 32 位 x86 系统 | `windows-x86` |
+| Windows | Windows on Arm 64 位系统 | `windows-arm64` |
+| macOS | Apple Silicon | `macos-arm64` |
+| macOS | Intel | `macos-x86_64` |
+| Linux | `uname -m` 显示 x86_64 | `linux-x86_64` |
+| Linux | `uname -m` 显示 aarch64 | `linux-arm64` |
+
+- Windows 在“设置 → 系统 → 系统信息”查看系统类型。优先选择原生架构。32 位包在 x64 Windows 的 WOW64 环境测试，尚未验证纯 32 位系统。WOW64 下优先使用原生系统 PowerShell。
+- Mac 在“关于本机”查看处理器。Intel 与 Apple Silicon 分包，最低部署目标均为 macOS 11.0。部署目标不等同于在每个旧版本上完成实测。
+- Linux 使用静态 musl 构建。Ubuntu 24.04 两种架构运行全套 CLI 测试。Debian、Fedora、Alpine 两种架构及 Arch Linux x86_64 的容器检查涵盖启动和系统摘要。精简环境缺少日志或显卡工具时，请查看 `issues`。
 
 ## 选择角色
 
@@ -13,7 +31,7 @@
 | 取回文件 | `offer` | `download` |
 | 授权任务 | `maintain` | `exec` |
 
-命令会话新增目标平台和权限核对，双方均需使用 v0.3。v0.2 的诊断及文件传输协议保留。
+v0.4 沿用 v0.3 命令协议，双方均需使用 v0.3 或更新版本。v0.2 的诊断及文件传输协议保留。
 
 ## 只读诊断
 
@@ -92,3 +110,16 @@ cargo build --locked --release
 ```
 
 产物位于 `target/release/`。测试需要本机回环连接，会实际读取系统摘要、驱动和系统事件。可运行 `python3 tests/loopback.py target/release/mendlan` 在临时目录验证五项操作，Windows 路径需加 `.exe`。请参阅[发布计划](ROADMAP.md)和 [AGPL-3.0-only](LICENSE)。
+
+### 验证跨架构兼容性与分包
+
+CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopback.py <被控端程序> <主控端程序>` 在同一台能执行两种程序的设备上测试，再交换两个路径。测试仅使用回环地址和临时样本，包含中文及空格路径、诊断、命令执行和撤销。
+
+发行构建使用 [CI 矩阵](.github/workflows/check.yml) 中的 Rust 目标，输出位于 `target/<目标>/release/`。在干净的对应版本标签上，下载该标签的七份 Actions 产物后运行下列命令。输出目录必须尚不存在。
+
+```sh
+gh run download <运行编号> -D target/artifacts
+python3 -B scripts/package.py target/artifacts target/dist/v0.4.0
+```
+
+脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。
