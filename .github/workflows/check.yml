@@ -65,6 +65,10 @@ jobs:
       - name: Verify log windows and per-page owner control
         run: python3 tests/logs.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 4
+      - name: Verify a paired checkup and offline report
+        if: matrix.artifact == 'windows-x86_64' || matrix.artifact == 'linux-x86_64' || matrix.artifact == 'macos-arm64'
+        run: python3 tests/checkup.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
+        timeout-minutes: 4
       - name: Verify local browser controls
         run: python3 tests/gui.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 1
