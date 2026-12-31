@@ -110,7 +110,7 @@ try {
                 }
                 for ($i=0; $i -lt $r.disks.Count; $i++) {
                     $id = $healthIds[([string]$health[$i].SerialNumber).Trim()]
-                    if ($id) { $r.disks[$i].disk_id = $id } else { $partial = $true }
+                    if ($id) { $r.disks[$i] | Add-Member -NotePropertyName disk_id -NotePropertyValue $id } else { $partial = $true }
                 }
                 $r.physical_disks = $physical
                 $r.partitions = $partitions
