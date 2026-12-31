@@ -98,9 +98,16 @@ pub(super) fn events(
     let mut seconds = 30;
     while until > start && result.len() < limit {
         let from = start.max(until - time::Duration::seconds(seconds));
+        let mut cmd = Command::new("/usr/bin/log");
+        cmd.env("LC_ALL", "C").arg("show");
+        if matches!(level, Level::Info | Level::All) {
+            cmd.arg("--info");
+        }
+        if level == Level::All {
+            cmd.arg("--debug");
+        }
         let rows = super::super::capture_with(
-            Command::new("/usr/bin/log").env("LC_ALL", "C").args([
-                "show",
+            cmd.args([
                 "--style",
                 "ndjson",
                 "--timezone",
@@ -114,7 +121,9 @@ pub(super) fn events(
                     until.unix_timestamp() + i64::from(until.nanosecond() != 0)
                 ),
                 "--predicate",
-                if level == Level::Critical {
+                if matches!(level, Level::Info | Level::All) {
+                    r#"process == "kernel""#
+                } else if level == Level::Critical {
                     r#"process == "kernel" AND messageType == fault"#
                 } else {
                     r#"process == "kernel" AND (messageType == error OR messageType == fault)"#

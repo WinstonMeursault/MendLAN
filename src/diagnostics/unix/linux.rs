@@ -104,7 +104,9 @@ pub(super) fn events(
             match level {
                 Level::Critical => "--priority=crit",
                 Level::Error => "--priority=err",
-                _ => "--priority=warning",
+                Level::Warning => "--priority=warning",
+                Level::Info => "--priority=info",
+                Level::All => "--priority=debug",
             },
             "--since",
             &format!("@{}.{:06}", start.unix_timestamp(), start.microsecond()),

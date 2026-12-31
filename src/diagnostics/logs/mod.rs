@@ -16,6 +16,7 @@ pub enum Channel {
 pub enum Level {
     Critical,
     Error,
+    #[value(alias = "warn")]
     Warning,
     Info,
     All,
@@ -41,8 +42,8 @@ pub struct Query {
     minutes: Option<u16>,
     #[arg(long, value_enum, default_value = "system")]
     channel: Channel,
-    /// Include this severity and higher
-    #[arg(long, value_enum, default_value = "warning")]
+    /// Include this severity and higher (case insensitive, WARN = warning)
+    #[arg(long, value_enum, ignore_case = true, default_value = "warning")]
     level: Level,
     #[arg(long)]
     source: Option<String>,
@@ -89,6 +90,9 @@ fn boundary(text: &str, end: bool) -> io::Result<OffsetDateTime> {
 }
 
 impl Query {
+    pub fn broad_level(&self) -> bool {
+        matches!(self.level, Level::Info | Level::All)
+    }
     pub fn resolve(self) -> io::Result<Window> {
         let now = OffsetDateTime::now_utc();
         let (start, end) = match (&self.from, &self.to, &self.around, self.hours, self.minutes) {
@@ -282,6 +286,10 @@ impl Window {
     fn read(&self, cancel: &dyn Fn() -> bool, issues: &mut Vec<String>) -> io::Result<Vec<Row>> {
         use std::time::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_secs(45);
+        #[cfg(target_os = "macos")]
+        if matches!(self.query.level, Level::Warning | Level::Info | Level::All) {
+            issues.push("warning_level_unavailable".into());
+        }
         let events = super::unix::kernel(
             self.start,
             self.end,
@@ -300,7 +308,11 @@ impl Window {
                     "kernel/Fault" | "kernel/priority-0" | "kernel/priority-1"
                     | "kernel/priority-2" => 1,
                     "kernel/Error" | "kernel/priority-3" => 2,
-                    _ => 3,
+                    "kernel/priority-4" => 3,
+                    "kernel/Default" | "kernel/Info" | "kernel/priority-5"
+                    | "kernel/priority-6" => 4,
+                    "kernel/Debug" | "kernel/priority-7" => 5,
+                    _ => 0,
                 };
                 Row {
                     time: event.time,
@@ -322,6 +334,28 @@ mod tests {
         Query::try_parse_from(args.split_whitespace())
             .map_err(|_| invalid())?
             .resolve()
+    }
+    #[test]
+    fn inclusive_levels_and_aliases() {
+        for (arg, canonical, count) in [
+            ("CRITICAL", "critical", 1),
+            ("eRror", "error", 2),
+            ("WARN", "warning", 3),
+            ("WARNING", "warning", 3),
+            ("INFO", "info", 4),
+            ("ALL", "all", 6),
+        ] {
+            let w = query(&format!(
+                "logs --from 2026-12-01 --to 2026-12-01 --level {arg}"
+            ))
+            .unwrap();
+            let rows = (0..=5).map(|n| row("01T00:00:00", n)).collect();
+            let page = w.page(rows, vec![]);
+            assert_eq!(page["query"]["level"], canonical);
+            assert_eq!(page["events"].as_array().unwrap().len(), count);
+        }
+        assert!(query("logs --level verbose").is_err());
+        assert_eq!(query("logs").unwrap().scope()["level"], "warning");
     }
     #[test]
     fn ranges_and_filters() {
