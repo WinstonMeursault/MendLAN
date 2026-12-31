@@ -30,6 +30,20 @@ fn utc(t: OffsetDateTime) -> String {
     t.format(&Rfc3339).unwrap()
 }
 
+pub(super) fn kernel(
+    start: OffsetDateTime,
+    end: OffsetDateTime,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    issues: &mut Vec<String>,
+) -> io::Result<Vec<Event>> {
+    let probe = Probe {
+        deadline,
+        cancelled,
+    };
+    platform::events(&probe, start, end, issues, 501)
+}
+
 pub(super) fn collect(
     hours: u16,
     deadline: Instant,
@@ -50,7 +64,7 @@ pub(super) fn collect(
     if system.gpu.is_empty() {
         issues.push("gpu_unavailable".into());
     }
-    let events = platform::events(&p, start, end, &mut issues).unwrap_or_else(|_| {
+    let events = platform::events(&p, start, end, &mut issues, 100).unwrap_or_else(|_| {
         issues.push("events_unavailable".into());
         vec![]
     });

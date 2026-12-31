@@ -25,11 +25,18 @@
 </div>
 <div id="pairing" hidden>
 <pre id="code"></pre>
-<p>确认后，对方可反复获取最近 1–720 小时的脱敏诊断摘要，包括硬件和驱动、设备异常、磁盘、电池、性能、网卡地址数量、事件时间和崩溃文件概况。不传原始日志和转储文件。请在 60 秒内决定。</p>
+<p>确认后，对方可反复获取最近 1–720 小时的脱敏诊断摘要，包括硬件和驱动、设备异常、磁盘、电池、性能、网卡地址数量、事件时间和崩溃文件概况。另允许按时间段查询系统和应用事件的时间、来源、级别与编号，每次最长 30 天。正文摘录需逐页批准，不传转储文件。请在 60 秒内决定。</p>
 <button class="primary" id="pair">五组一致，允许诊断</button>
 </div>
 <div id="active" hidden>
 <div id="controls"><button id="pause">暂停协助</button><button id="review">开启逐条审批</button></div>
+<div id="logRequest" hidden>
+<strong>是否分享这一页日志正文？</strong>
+<p>正文可能含姓名、路径和其他私人信息。请核对 UTC 时间和筛选条件，仅在同意后分享。60 秒内未确认将拒绝。</p>
+<pre id="logScope"></pre>
+<button id="logReject" class="danger">拒绝分享</button>
+<button id="logShare">仅分享这一页</button>
+</div>
 <div id="proposal" hidden>
 <strong id="shell"></strong>
 <pre id="line"></pre>

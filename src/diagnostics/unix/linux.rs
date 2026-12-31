@@ -90,6 +90,7 @@ pub(super) fn events(
     start: OffsetDateTime,
     end: OffsetDateTime,
     issues: &mut Vec<String>,
+    limit: usize,
 ) -> io::Result<Vec<Event>> {
     let rows = p.read(
         "/usr/bin/journalctl",
@@ -97,12 +98,12 @@ pub(super) fn events(
             "--system",
             "--no-pager",
             "--output=json",
-            "--lines=100",
+            &format!("--lines={limit}"),
             "--priority=warning",
             "--since",
             &format!("@{}", start.unix_timestamp()),
             "--until",
-            &format!("@{}", end.unix_timestamp()),
+            &format!("@{}.{:06}", end.unix_timestamp(), end.microsecond()),
             "_TRANSPORT=kernel",
         ],
     )?;

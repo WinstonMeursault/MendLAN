@@ -1,10 +1,12 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
+mod export;
 pub mod gui;
+mod logs;
 mod review;
 mod tasks;
 use crate::diagnostics::inspect::{Topic, inspect};
 use crate::{approve, diagnostics, jobs, listen_with, privilege};
-use clap::ValueEnum;
+use clap::{Parser, ValueEnum};
 use mendlan::session::{Purpose, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +26,7 @@ const SILENCE: Duration = Duration::from_secs(8);
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 enum Request {
     Poll,
+    Logs { query: diagnostics::logs::Query },
     Status,
     Close,
     Diagnose { hours: u16 },
@@ -62,6 +65,7 @@ struct Host {
     paused: bool,
     tasks: Tasks,
     review: review::Review,
+    grant: Option<logs::Grant>,
 }
 
 impl Host {
@@ -71,6 +75,7 @@ impl Host {
             paused: false,
             tasks: Tasks::default(),
             review: review::Review::new(admin),
+            grant: None,
         }
     }
 
@@ -79,19 +84,21 @@ impl Host {
             "pause" => {
                 self.paused = true;
                 self.review.revoke();
+                self.grant = None;
                 self.tasks.cancel_all();
             }
             "resume" => self.paused = false,
             "review" if !self.paused => self.review.enabled = true,
             "readonly" => {
                 self.review.revoke();
+                self.grant = None;
                 self.tasks.cancel_commands();
             }
             "status" | "jobs" => (),
             "close" => return false,
-            _ if self.review.owner(line.trim()) => (),
+            _ if self.decide_logs(line.trim()) || self.review.owner(line.trim()) => (),
             _ => match parse(line) {
-                Some(Request::Cancel { id }) if self.tasks.cancel(id) => (),
+                Some(Request::Cancel { id }) if self.cancel(id) => (),
                 _ => eprintln!(
                     "Owner: pause | resume | review | readonly | cancel ID | status | close"
                 ),
@@ -102,16 +109,17 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","logs":true,"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
         match req {
-            Request::Cancel { id } if self.tasks.cancel(id) => {
+            Request::Cancel { id } if self.cancel(id) => {
                 json!({"event":"cancelling","id":id})
             }
             Request::Cancel { id } => json!({"event":"rejected","reason":"not_running","id":id}),
             _ if self.paused => json!({"event":"rejected","reason":"paused"}),
+            Request::Logs { query } => self.logs(query),
             Request::Propose { line } => self.review.propose(line),
             Request::Confirm { ticket, admin } => {
                 let Some(line) = self.review.confirm(ticket, admin) else {
@@ -149,6 +157,7 @@ impl Host {
             let request: Request = serde_json::from_slice(&frame)
                 .map_err(|_| io::Error::other("invalid session request"))?;
             changed |= self.review.expire();
+            changed |= self.expire_logs();
             let mut closing = matches!(request, Request::Close) || Instant::now() >= self.expires;
             for _ in 0..8 {
                 match input.try_recv() {
@@ -175,7 +184,9 @@ impl Host {
             self.tasks.drain(&mut events);
             let status_requested = matches!(request, Request::Status);
             if !matches!(request, Request::Status | Request::Poll) {
+                let pending = self.grant.is_some();
                 let reply = self.handle(request);
+                changed |= pending != self.grant.is_some();
                 eprintln!("Local: {reply}");
                 events.push(reply);
             }
@@ -193,7 +204,7 @@ pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Resu
     let admin = privilege::elevated()?;
     let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
-        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, crash metadata and event times (1-720 h). Keep this console open.",
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
         lifetime.as_secs() / 60
     );
     eprintln!(
@@ -229,6 +240,23 @@ fn parse(line: &str) -> Option<Request> {
             line: text.to_string(),
         });
     }
+    if line.split_whitespace().next() == Some("logs") {
+        let mut parts = line.split('"');
+        let before = parts.next()?;
+        let mut args: Vec<_> = before.split_whitespace().collect();
+        if let Some(source) = parts.next() {
+            if args.last() != Some(&"--source") {
+                return None;
+            }
+            args.push(source);
+            args.extend(parts.next()?.split_whitespace());
+            if parts.next().is_some() {
+                return None;
+            }
+        }
+        let query = diagnostics::logs::Query::try_parse_from(args).ok()?;
+        return Some(Request::Logs { query });
+    }
     match line.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["RUN", ticket] => Some(Request::Confirm {
             ticket: ticket.parse().ok()?,
@@ -256,14 +284,16 @@ fn parse(line: &str) -> Option<Request> {
     }
 }
 
-pub fn join(address: SocketAddr) -> io::Result<()> {
+pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true, approve)?;
+    let mut out = save.map(export::create).transpose()?;
     let mut initial = true;
     let mut available = Vec::<String>::new();
+    let mut supports_logs = false;
     let input = input();
     eprintln!(
-        "Session ready. Operator: diagnose [HOURS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
+        "Session ready. Operator: diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
     );
     loop {
         let request = if initial {
@@ -280,6 +310,13 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
             }
         };
         let request = match request {
+            Request::Logs { .. } if !supports_logs => {
+                println!(
+                    "{}",
+                    json!({"event":"rejected","reason":"unsupported","topic":"logs"})
+                );
+                Request::Poll
+            }
             Request::Inspect { topic } if !available.iter().any(|name| name == topic.name()) => {
                 println!(
                     "{}",
@@ -294,6 +331,7 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
             .map_err(|_| io::Error::other("invalid session response"))?;
         for event in events {
             if event["event"] == "status" {
+                supports_logs = event["logs"] == true;
                 available = serde_json::from_value(event["inspect"].clone()).unwrap_or_default();
             }
             if event["event"] == "status" && event["review"]["pending"]["waiting_for"] == "operator"
@@ -308,6 +346,12 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
                 );
             }
             writeln!(io::stdout(), "{event}")?;
+            if let Some(file) = out.as_mut()
+                && let Err(e) = export::append(file, &event)
+            {
+                eprintln!("Stopped saving diagnostic results: {}", e.kind());
+                out = None;
+            }
             if event["event"] == "closed" {
                 return Ok(());
             }

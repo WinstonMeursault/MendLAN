@@ -71,7 +71,7 @@ impl Tasks {
 
     pub fn cancel_commands(&mut self) {
         for id in 1..=self.0.len() {
-            if self.0[id - 1].kind == "command" {
+            if matches!(self.0[id - 1].kind, "command" | "log_messages") {
                 self.cancel(id);
             }
         }

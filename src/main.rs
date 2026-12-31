@@ -45,7 +45,12 @@ enum Action {
         announce: bool,
     },
     /// Join an attended session. Read actions from stdin and emit JSON Lines.
-    Join { address: SocketAddr },
+    Join {
+        address: SocketAddr,
+        /// Save successful diagnostic results to a new local JSONL file. Excludes commands and log text.
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
     /// Review one proposed command locally
     Maintain {
         address: SocketAddr,
@@ -75,6 +80,8 @@ enum Action {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=15))]
         seconds: u64,
     },
+    /// Query event metadata in a bounded time window
+    Logs(diagnostics::logs::Query),
     /// Read one local diagnostic snapshot without collecting a full report
     Inspect { topic: diagnostics::inspect::Topic },
     /// Show the local build target
@@ -190,7 +197,7 @@ fn main() -> io::Result<()> {
             minutes,
             announce,
         } => attended::host(address, Duration::from_secs(minutes * 60), announce)?,
-        Action::Join { address } => attended::join(address)?,
+        Action::Join { address, save } => attended::join(address, save.as_deref())?,
         Action::Maintain {
             address,
             timeout,
@@ -215,6 +222,7 @@ fn main() -> io::Result<()> {
         Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Report { input, format } => report::load(&input)?.emit(Some(format))?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
+        Action::Logs(query) => println!("{}", query.resolve()?.run(&|| false)?),
         Action::Inspect { topic } => match diagnostics::inspect::inspect(topic, &|| false) {
             Ok(data) => println!("{data}"),
             Err(e) => {
