@@ -92,13 +92,35 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     Ok(data)
 }
 
+#[cfg(any(windows, test))]
+fn attach_health(data: &mut Value, health: io::Result<Value>) {
+    match health {
+        Ok(extra) if extra["issue"].is_null() && extra["issues"].is_array() => {
+            for key in ["disks", "smart_predict_failure", "issues"] {
+                if let Some(v) = extra.get(key) {
+                    data[key] = v.clone();
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            data["issues"] = json!(["health_timeout", "smart_unavailable"])
+        }
+        _ => data["issues"] = json!(["health_unavailable", "smart_unavailable"]),
+    }
+}
+
 #[cfg(windows)]
 fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     use super::hardware::{product, version};
-    let mut cmd = crate::privilege::powershell()?;
-    cmd.arg(include_str!("inspect.ps1"))
-        .env("MENDLAN_TOPIC", json!(topic).as_str().unwrap());
-    let mut data: Value = serde_json::from_slice(&super::capture(&mut cmd, deadline, cancel)?)?;
+    let query = |name: &str, until| -> io::Result<Value> {
+        let mut cmd = crate::privilege::powershell()?;
+        cmd.arg(include_str!("inspect.ps1"))
+            .env("MENDLAN_TOPIC", name);
+        Ok(serde_json::from_slice(&super::capture(
+            &mut cmd, until, cancel,
+        )?)?)
+    };
+    let mut data = query(topic.name(), deadline)?;
     if !data.is_object() {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -107,6 +129,11 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
     }
     if data["issue"] == "collection_failed" {
         return Err(io::Error::other("collector failed"));
+    }
+    if matches!(topic, Topic::Disk) {
+        // The storage provider can stall even when logical volumes are readable.
+        let until = deadline.min(Instant::now() + Duration::from_secs(9));
+        attach_health(&mut data, query("health", until));
     }
     // Product fields can contain user-assigned labels. Never forward unknown text.
     fn filter(v: &mut Value, key: &str) {
@@ -142,6 +169,20 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_provider_timeout_preserves_volumes() {
+        let mut data = json!({"volumes":[{"bytes":123}]});
+        attach_health(&mut data, Err(io::ErrorKind::TimedOut.into()));
+        assert_eq!(data["volumes"][0]["bytes"], 123);
+        assert_eq!(data["issues"][0], "health_timeout");
+        assert!(data["disks"].is_null());
+        attach_health(
+            &mut data,
+            Ok(json!({"disks":[{"bytes":456}],"issues":[],"private":"secret"})),
+        );
+        assert_eq!(data["disks"][0]["bytes"], 456);
+        assert!(data["private"].is_null());
+    }
     #[test]
     fn closed_topics_and_cancellation() {
         assert!(serde_json::from_str::<Topic>(r#""shell""#).is_err());

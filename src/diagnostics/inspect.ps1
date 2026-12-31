@@ -42,6 +42,8 @@ try {
         'disk' {
             $r.volumes = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' |
                 Select-Object -First 16 @{n='system';e={$_.DeviceID -eq $env:SystemDrive}}, @{n='bytes';e={$_.Size}}, @{n='free_bytes';e={$_.FreeSpace}})
+        }
+        'health' {
             try {
                 $r.disks = @(Get-PhysicalDisk | Select-Object -First 16 @{n='model';e={$_.Model}}, @{n='bytes';e={$_.Size}}, @{n='health';e={
                     if ([string]$_.HealthStatus -in 'Healthy','Warning','Unhealthy') { [string]$_.HealthStatus } else { 'Unknown' }
@@ -49,7 +51,7 @@ try {
                 if (!$r.disks.Count) { $issues += 'health_unavailable' }
             } catch { $issues += 'health_unavailable' }
             try {
-                $r.smart_predict_failure = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus | Select-Object -First 16 -ExpandProperty PredictFailure)
+                $r.smart_predict_failure = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus -OperationTimeoutSec 4 | Select-Object -First 16 -ExpandProperty PredictFailure)
                 if (!$r.smart_predict_failure.Count) { $issues += 'smart_unavailable' }
             } catch { $issues += 'smart_unavailable' }
         }
@@ -65,6 +67,19 @@ try {
                     if ($x -eq 'BatteryFullChargedCapacity') { $r.full_mwh = @($values.FullChargedCapacity) }
                     if ($x -eq 'BatteryCycleCount') { $r.cycles = @($values.CycleCount) }
                 } catch { $issues += ($x + '_unavailable') }
+            }
+            if ($b.Count -eq 1 -and (!$r.design_mwh -or !($r.design_mwh[0] -gt 0))) {
+                $design = $b[0].DesignCapacity
+                if (!$design) {
+                    try {
+                        $aggregate = [Windows.Devices.Power.Battery,Windows.Devices.Power,ContentType=WindowsRuntime]::AggregateBattery
+                        $design = $aggregate.GetReport().DesignCapacityInMilliwattHours
+                    } catch { $design = $null }
+                }
+                if ($design -gt 0) {
+                    $r.design_mwh = @($design)
+                    $issues = @($issues | Where-Object { $_ -ne 'BatteryStaticData_unavailable' })
+                }
             }
         }
         'performance' {

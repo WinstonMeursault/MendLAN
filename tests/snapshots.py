@@ -10,7 +10,7 @@ for topic in ["system", "hardware", "drivers", "disk", "battery", "performance",
     assert result["topic"] == topic and len(p.stdout) < 22000
     if p.returncode:
         assert topic in ("drivers", "battery", "crash") and result.get("error") in (
-            "access_denied", "unsupported", "component_missing", "collection_failed"), topic
+            "access_denied", "unsupported", "component_missing", "collection_failed"), (topic, result.get("error"))
         print(topic, result["error"])
         continue
     assert result["platform"] in ("macos", "windows", "linux") and result["collected_utc"]
