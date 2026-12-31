@@ -15,6 +15,7 @@ const ACTIVE: usize = 2;
 struct Task {
     kind: &'static str,
     state: &'static str,
+    reason: Option<&'static str>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<io::Result<Value>>>,
 }
@@ -43,6 +44,7 @@ impl Tasks {
         self.0.push(Task {
             kind,
             state: "running",
+            reason: None,
             stop,
             worker: Some(worker),
         });
@@ -53,7 +55,13 @@ impl Tasks {
         self.0
             .iter()
             .enumerate()
-            .map(|(i, t)| json!({"id":i+1,"kind":t.kind,"state":t.state}))
+            .map(|(i, t)| {
+                let mut row = json!({"id":i+1,"kind":t.kind,"state":t.state});
+                if let Some(reason) = t.reason {
+                    row["reason"] = json!(reason);
+                }
+                row
+            })
             .collect()
     }
 
@@ -100,7 +108,6 @@ impl Tasks {
                 continue;
             }
             let result = task.worker.take().unwrap().join();
-            let mut reason = None;
             let data = if task.stop.load(Ordering::Acquire) {
                 task.state = "cancelled";
                 Value::Null
@@ -109,7 +116,7 @@ impl Tasks {
                 value
             } else {
                 task.state = "failed";
-                reason = Some(match result {
+                task.reason = Some(match result {
                     Ok(Err(e)) => crate::diagnostics::inspect::reason(&e),
                     _ => "worker_failed",
                 });
@@ -118,7 +125,7 @@ impl Tasks {
             let id = index + 1;
             eprintln!("Task {id}: {}", task.state);
             let mut event = json!({"event":task.state,"kind":task.kind,"id":id,"result":data});
-            if let Some(reason) = reason {
+            if let Some(reason) = task.reason {
                 event["reason"] = json!(reason);
             }
             events.push(event);
@@ -157,6 +164,8 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(events[0]["reason"], "access_denied");
+        assert_eq!(tasks.status()[0]["reason"], "access_denied");
+        assert!(!json!(tasks.status()).to_string().contains("private"));
         assert!(!events[0].to_string().contains("private"));
     }
     #[test]

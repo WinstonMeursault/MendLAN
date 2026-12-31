@@ -62,7 +62,7 @@ struct Run {
     shared: Arc<Shared>,
     decision: mpsc::SyncSender<bool>,
     input: mpsc::SyncSender<String>,
-    worker: Option<thread::JoinHandle<()>>,
+    worker: Option<thread::JoinHandle<&'static str>>,
 }
 
 impl Drop for Run {
@@ -89,7 +89,8 @@ impl Run {
         let (decision, answer) = mpsc::sync_channel(1);
         let (input, rx) = mpsc::sync_channel(8);
         let worker = thread::spawn(move || {
-            let serve = move || -> io::Result<()> {
+            let mut outcome = "connection_failed";
+            let serve = || -> io::Result<()> {
                 let (socket, peer) = discovery::accept(
                     &listener,
                     announce.then_some(discovery::Kind::Session),
@@ -104,16 +105,48 @@ impl Run {
                 show(json!({"phase":"connecting","peer":peer}));
                 let session = pair(socket, false, |code| {
                     show(json!({"phase":"pairing","peer":peer,"code":code}));
-                    answer.recv_timeout(Duration::from_secs(60)) == Ok(true)
+                    match answer.recv_timeout(Duration::from_secs(60)) {
+                        Ok(true) => {
+                            outcome = "unconfirmed";
+                            show(json!({"phase":"connecting","peer":peer}));
+                            true
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            outcome = "pair_timeout";
+                            false
+                        }
+                        _ => {
+                            outcome = "declined";
+                            false
+                        }
+                    }
                 })?;
+                outcome = "disconnected";
                 let mut host = Host::new(Duration::from_secs(minutes * 60), admin);
                 host.serve(session, rx, |h| {
                     show(json!({"phase":"active","peer":peer,"status":h.status()}))
-                })
+                })?;
+                outcome = if Instant::now() >= host.expires {
+                    "expired"
+                } else {
+                    "peer_closed"
+                };
+                Ok(())
             };
-            if let Err(err) = serve() {
-                eprintln!("Session ended ({})", err.kind());
+            if let Err(e) = serve() {
+                if e.kind() == io::ErrorKind::PermissionDenied && outcome == "connection_failed" {
+                    outcome = "permission_denied";
+                }
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) && outcome == "unconfirmed"
+                {
+                    outcome = "pair_timeout";
+                }
+                eprintln!("Session ended ({})", e.kind());
             }
+            outcome
         });
         Ok(Self {
             shared,
@@ -239,6 +272,7 @@ pub fn run(no_open: bool) -> io::Result<()> {
     let mut deadline = Instant::now() + Duration::from_secs(120);
     let mut run: Option<Run> = None;
     let mut generation = 0u64;
+    let mut reason = "ready";
     while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
         let Some(req) = server.recv_timeout(Duration::from_millis(200))? else {
             continue;
@@ -291,7 +325,13 @@ pub fn run(no_open: bool) -> io::Result<()> {
             .as_ref()
             .is_some_and(|r| r.worker.as_ref().unwrap().is_finished())
         {
-            run = None;
+            let mut finished = run.take().unwrap();
+            reason = finished
+                .worker
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or("disconnected");
         }
         let valid = match action {
             Action::State => true,
@@ -308,14 +348,29 @@ pub fn run(no_open: bool) -> io::Result<()> {
                 && (1..=120).contains(&minutes)
                 && interfaces.iter().any(|i| i.0 == ip) =>
             {
-                run = Run::start(ip, minutes, announce, admin).ok();
-                if run.is_some() {
-                    generation += 1;
+                match Run::start(ip, minutes, announce, admin) {
+                    Ok(r) => {
+                        run = Some(r);
+                        generation += 1;
+                        true
+                    }
+                    Err(e) => {
+                        reason = if e.kind() == io::ErrorKind::PermissionDenied {
+                            "permission_denied"
+                        } else {
+                            "listen_failed"
+                        };
+                        false
+                    }
                 }
-                run.is_some()
             }
-            Action::Stop => {
-                run = None;
+            Action::Stop if run.is_some() => {
+                let stopped = run.take().unwrap();
+                reason = match stopped.shared.state.lock().unwrap()["phase"].as_str() {
+                    Some("pairing") => "declined",
+                    Some("active") => "owner_closed",
+                    _ => "cancelled",
+                };
                 true
             }
             other => run.as_ref().is_some_and(|r| r.control(other)),
@@ -323,7 +378,7 @@ pub fn run(no_open: bool) -> io::Result<()> {
         let state = run
             .as_ref()
             .map(|r| r.shared.state.lock().unwrap().clone())
-            .unwrap_or(json!({"phase":"idle"}));
+            .unwrap_or_else(|| json!({"phase":"idle","reason":reason}));
         let body = json!({"ok":valid,"session":generation,"admin":admin,"interfaces":interfaces,"state":state});
         respond(req, 200, "application/json", &body.to_string());
     }

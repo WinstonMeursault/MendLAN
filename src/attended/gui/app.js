@@ -5,6 +5,21 @@ history.replaceState(null, "", "/");
 const headers = {Authorization: "Bearer " + token};
 let session = 0, busy = false, previousTasks, ticket, ended = false;
 
+const endings = {
+  ready: ["开启现场协助", "选择与维修端相同的网络，开始后将生成临时连接地址。"],
+  cancelled: ["已取消等待", "本机已停止监听。需要协助时可重新开始。"],
+  declined: ["已拒绝连接", "对方未获得诊断权限。请先确认维修人员身份。"],
+  pair_timeout: ["配对已超时", "重新开始连接，并在 60 秒内核对全部五组字符。"],
+  unconfirmed: ["双方未完成确认", "对方未确认或连接中断。请核实设备，再重新配对。"],
+  listen_failed: ["无法开始监听", "请检查所选网络是否仍已连接，切换网卡后重试。"],
+  permission_denied: ["本机权限受限", "请检查系统是否允许此程序使用本地网络。"],
+  connection_failed: ["未能建立连接", "检查双方的网络和软件版本，再重新配对。"],
+  disconnected: ["协助连接中断", "请核对网络和已完成的操作，再重新配对。"],
+  expired: ["协助时间已到", "需要继续时请重新配对。"],
+  owner_closed: ["你已结束协助", "已发出的数据和已完成的修改无法撤回。"],
+  peer_closed: ["维修端已结束协助", "需要继续时请重新配对。"]
+};
+
 function render(data) {
   const {state, interfaces, admin} = data;
   const {phase, peer, status} = state;
@@ -24,8 +39,8 @@ function render(data) {
   $("stop").textContent = phase === "pairing" ? "拒绝连接" : phase === "active" ? "结束协助" : "取消等待";
   const title = $("title"), tip = $("tip");
   if (phase === "idle") {
-    title.textContent = session ? "协助已结束" : "开启现场协助";
-    tip.textContent = session ? "若连接失败，请核对网络后重新配对。" : "选择与维修端相同的网络，开始后将生成临时连接地址。";
+    [title.textContent, tip.textContent] = endings[state.reason] || endings.ready;
+    $("line").textContent = $("code").textContent = $("phrase").value = "";
   } else if (phase === "waiting") {
     title.textContent = "等待维修端连接";
     tip.textContent = "请维修人员在主控电脑上运行 mendlan join 加下方地址。";
@@ -76,8 +91,16 @@ function render(data) {
       for (const t of tasks) {
         const row = document.createElement("div");
         const label = {logs:"日志索引", log_messages:"日志正文", command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"}[t.kind];
-        row.textContent = "#" + t.id + " " + label + "　" +
-          ({running:"进行中",completed:"已完成",failed:"失败",cancelled:"已取消",cancelling:"取消中"})[t.state];
+        const failure = {
+          access_denied:"未获授权，请与机主核对权限",
+          timeout:"已超时，请缩小查询范围",
+          component_missing:"系统组件不可用",
+          unsupported:"当前系统不支持",
+          result_too_large:"结果过大，请缩小查询范围"
+        }[t.reason] || "失败，请检查采集条件";
+        const stateLabel = {running:"进行中", completed:"已完成", failed:failure,
+          cancelled:"任务已停止", cancelling:"已请求取消，等待停止"};
+        row.textContent = "#" + t.id + " " + label + "　" + stateLabel[t.state];
         if (t.state === "running") {
           const btn = document.createElement("button");
           btn.textContent = "取消";
@@ -108,7 +131,7 @@ async function act(action, args) {
   try {
     const response = await post(action, args);
     const data = await response.json();
-    if (!data.ok) $("error").textContent = "操作未生效，请检查网络、会话状态或确认词。";
+    if (!data.ok && data.state.phase !== "idle") $("error").textContent = "操作未生效，请检查网络、会话状态或确认词。";
     render(data);
   } catch {
     ended = true;

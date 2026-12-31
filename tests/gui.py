@@ -40,7 +40,9 @@ try:
     assert not request(dict(start, minutes=121))["ok"]
     assert request(start)["state"]["phase"] == "waiting"
     assert not request({"action": "stop"})["ok"]
-    assert request({"action": "stop"}, **{"X-Session": "1"})["state"]["phase"] == "idle"
+    stopped = request({"action": "stop"}, **{"X-Session": "1"})["state"]
+    assert stopped["phase"] == "idle" and stopped["reason"] == "cancelled"
+    assert request(state)["state"] == stopped
     request({"action": "exit"})
     assert gui.wait(timeout=5) == 0
 finally:
