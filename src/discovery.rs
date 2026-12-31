@@ -26,13 +26,39 @@ fn parse(source: SocketAddr, packet: &[u8]) -> Option<SocketAddrV4> {
     (port != 0 && local(*source.ip())).then(|| SocketAddrV4::new(*source.ip(), port))
 }
 
+fn mask(ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    if_addrs::get_if_addrs()
+        .ok()?
+        .into_iter()
+        .find_map(|item| match item.addr {
+            if_addrs::IfAddr::V4(v4) if v4.ip == ip && (1..=32).contains(&v4.prefixlen) => {
+                Some(Ipv4Addr::from(u32::MAX << (32 - v4.prefixlen)))
+            }
+            _ => None,
+        })
+}
+
+fn broadcast(ip: Ipv4Addr, mask: Ipv4Addr) -> Option<Ipv4Addr> {
+    let dest = ip | !mask;
+    (!ip.is_loopback() && mask.to_bits().count_ones() <= 30 && local(dest)).then_some(dest)
+}
+
 fn announce(addr: SocketAddrV4, rx: mpsc::Receiver<()>) -> io::Result<()> {
     let socket = UdpSocket::bind((*addr.ip(), 0))?;
-    socket2::SockRef::from(&socket).set_multicast_if_v4(addr.ip())?;
-    socket.set_multicast_ttl_v4(1)?;
+    let multicast = socket2::SockRef::from(&socket)
+        .set_multicast_if_v4(addr.ip())
+        .and_then(|_| socket.set_multicast_ttl_v4(1))
+        .is_ok();
+    let subnet = mask(*addr.ip())
+        .and_then(|m| broadcast(*addr.ip(), m))
+        .filter(|_| socket.set_broadcast(true).is_ok());
     let packet = [PREFIX, &addr.port().to_be_bytes()].concat();
     loop {
-        socket.send_to(&packet, (GROUP, PORT))?;
+        let sent = multicast && socket.send_to(&packet, (GROUP, PORT)).is_ok();
+        let fallback = subnet.is_some_and(|ip| socket.send_to(&packet, (ip, PORT)).is_ok());
+        if !sent && !fallback {
+            return Err(io::Error::other("no usable announcement route"));
+        }
         if rx.recv_timeout(Duration::from_millis(700)) != Err(mpsc::RecvTimeoutError::Timeout) {
             return Ok(());
         }
@@ -67,10 +93,17 @@ pub fn discover(interface: Ipv4Addr, seconds: u64) -> io::Result<BTreeSet<Socket
     socket.set_reuse_address(true)?;
     socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into())?;
     let socket: UdpSocket = socket.into();
-    socket.join_multicast_v4(&GROUP, &interface)?;
+    let selected = if interface.is_unspecified() {
+        None
+    } else {
+        Some(mask(interface).ok_or_else(|| io::Error::other("interface address not found"))?)
+    };
+    if socket.join_multicast_v4(&GROUP, &interface).is_err() {
+        eprintln!("Multicast unavailable; listening for subnet announcements.");
+    }
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut found = BTreeSet::new();
-    let mut bytes = [0; 256];
+    let mut bytes = [0; 65535];
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         if left.is_zero() || found.len() >= 64 {
             break;
@@ -78,7 +111,9 @@ pub fn discover(interface: Ipv4Addr, seconds: u64) -> io::Result<BTreeSet<Socket
         socket.set_read_timeout(Some(left))?;
         match socket.recv_from(&mut bytes) {
             Ok((n, source)) => {
-                if let Some(addr) = parse(source, &bytes[..n]) {
+                if let Some(addr) = parse(source, &bytes[..n])
+                    && selected.is_none_or(|m| (*addr.ip() & m) == (interface & m))
+                {
                     found.insert(addr);
                 }
             }
@@ -100,6 +135,25 @@ pub fn discover(interface: Ipv4Addr, seconds: u64) -> io::Result<BTreeSet<Socket
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subnet_only() {
+        let ip = Ipv4Addr::new(192, 168, 5, 5);
+        assert_eq!(
+            broadcast(ip, Ipv4Addr::new(255, 255, 255, 240)),
+            Some(Ipv4Addr::new(192, 168, 5, 15))
+        );
+        for m in [
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::BROADCAST,
+            Ipv4Addr::new(255, 255, 255, 254),
+        ] {
+            assert_eq!(broadcast(ip, m), None);
+        }
+        assert_eq!(
+            broadcast(Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)),
+            None
+        );
+    }
     #[test]
     fn only_exact_private_announcements() {
         let source = "192.168.1.2:1234".parse().unwrap();
