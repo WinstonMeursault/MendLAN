@@ -1,6 +1,6 @@
 # MendLAN
 
-面向现场维修的便携式局域网工具。v0.7 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
+面向现场维修的便携式局域网工具。v0.8 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
 
 ## 机主使用本机网页
 
@@ -13,12 +13,31 @@
 
 ## 一次配对，连续诊断
 
-双方使用 v0.7。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
+双方使用 v0.8。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
 
 1. 机主运行 `.\mendlan.exe host 192.168.1.25:49761 --minutes 30`。
 2. 维修人员运行 `./mendlan join 192.168.1.25:49761`。
 3. 对照两端的全部五组字符，确认设备、身份和诊断范围。匹配时双方在 60 秒内各自输入 `YES`。每次会话只接受一个主控，默认允许重复获取脱敏诊断摘要。
 4. 在主控窗口逐行输入 `diagnose 1` 和 `diagnose 24`，可同时查询最近一小时和最近一天。用 `jobs` 查看状态，用 `cancel 2` 取消任务 2。结束时任一端输入 `close`。
+
+### 按症状做只读检查
+
+在本机运行 `./mendlan inspect disk`，Windows 用 `.\mendlan.exe inspect disk`。配对后的主控在 `join` 窗口输入 `inspect disk` 或直接输入 `disk`。先用 `capabilities` 查看状态中的 `inspect` 列表，它表示对端接受的查询，实际字段取决于设备和权限。旧版本没有该列表，主控会拒绝新查询。无需开启命令审批。
+
+| 查询 | 可用证据与限制 |
+| --- | --- |
+| `system` | 系统构建和上次启动 UTC 时间，Windows 和 Linux 尝试读取固件版本 |
+| `hardware` | 经过筛选的 CPU、GPU 和内存规格，Windows 另取显卡驱动版本、内存条容量及可用的主板型号 |
+| `drivers` | Windows 检查当前设备的问题代码（最多 24 项）和重点类别驱动（最多 48 项，显示优先）。macOS 和 Linux 返回已加载模块统计与最多 48 条可用版本，不推断缺失驱动 |
+| `disk` | Windows 本地卷容量和可用空间、物理盘健康和可用的 SMART 故障预测。各列表独立，不能靠下标配对。Mac 查询系统卷和 SMART 状态，Linux 查询根卷和块设备，不查询 SMART |
+| `battery` | 电量、循环次数、设计和满充容量。单位见字段后缀，同一电池、同一单位才可比较。没有电池可能返回 `no_data` |
+| `performance` | CPU、内存和磁盘吞吐快照。Mac 内存取 top 的近似值，磁盘取 iostat 首盘。各项分时采样，不能据此判断长期负载 |
+| `crash` | Windows 最近 720 小时最多 16 条 WER 系统错误检查记录，代码为十进制，另查默认位置的转储文件概况。Mac 统计系统诊断目录的 .panic，Linux 统计 /var/crash 下的 .crash。这些文件统计不受事件时间窗限制。不读文件内容、不返回文件名 |
+| `network` | 仅统计私有和链路本地 IPv4 地址数量，不返回地址，不探测其他设备 |
+
+例如黑屏后重启，先输入 `diagnose 24` 和 `crash`。确认相关时间后再查 `hardware`、`drivers`。每次最多运行两项，按任务号关联结果。新查询单项预算 25 秒，结果上限 20 KiB。任务开始后机主可在网页查看类别并取消。
+
+本机专项失败返回非零状态及 JSON 的 `error`。会话中检查 `failed.reason`。常见值有 `access_denied`、`component_missing`、`timeout`、`invalid_data`、`result_too_large` 和 `collection_failed`。还应检查 `issue`、`issues`、缺失或为 null 的字段。无权读取、没有匹配记录和未支持的检测都不能证明设备健康。
 
 ### 会话内操作
 
@@ -55,7 +74,7 @@
 
 ### 脱敏报告与 Codex
 
-`diagnose` 与 `connect` 默认保留原始 JSON 输出。指定 `--format summary` 或 `--format markdown` 时，输出仅包含平台类别、UTC 时间、统计、采集限制及固定事件规则的结果。不会转抄日志正文、路径、设备型号、驱动名称或未知来源。仍需保护时间和故障信息。
+`diagnose` 与 `connect` 默认保留原始 JSON 输出。指定 `--format summary` 或 `--format markdown` 时，输出包含平台、系统版本、内存、经筛选的 CPU 和 GPU 型号、最多 24 项有版本的驱动、UTC 时间和预设故障线索。过滤器仅按字段、字符与产品家族筛选，不保证匿名。未知型号可能被省略。未直接复制日志正文、主机名、个人路径或设备序列号。分享前请复核硬件和故障信息。
 
 **远程数据边界**　会话中的 `diagnose` 只传摘要。单次模式 `connect` 在主控端脱敏。若原始数据不能离开待修机，请在待修机运行 `mendlan diagnose --hours 24 --format summary`。机主同意本地诊断不代表同意向在线 AI 分享信息。
 
@@ -67,15 +86,15 @@ umask 077
 ./mendlan report case.json > repair.md
 ```
 
-`report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
+`report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。另有 `timeline` 按 UTC 升序列出最近 64 条已识别记录，超过时在 `issues` 提示。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.7.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.8.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.7.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.8.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -191,7 +210,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v0.7.0
+python3 -B scripts/package.py target/artifacts target/dist/v0.8.0
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。
