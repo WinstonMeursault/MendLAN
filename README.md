@@ -1,10 +1,19 @@
 # MendLAN
 
-面向现场维修的便携式局域网工具。v0.6 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
+面向现场维修的便携式局域网工具。v0.7 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
+
+## 机主使用本机网页
+
+1. Windows 解压后双击 `mendlan.exe`，macOS 或 Linux 运行 `./mendlan gui`。不带参数也会打开默认浏览器。保留终端窗口。若没有自动打开，可在本机浏览器访问终端打印的完整链接。`gui --no-open` 仅打印链接。链接包含本次控制凭据，切勿转发或截图分享。
+2. 选择与维修端相同的私有 IPv4 网卡和协助时长，按需勾选局域网发现，再点「开始等待连接」。只把页面显示的连接地址或复制的连接命令交给维修人员。127.0.0.1 只用于本机测试。
+3. 维修人员使用 `./mendlan join 地址:端口`。若机主开启了公告，可先用 `./mendlan discover --sessions` 获取候选地址，与机主核实后再连接。
+4. 现场核对全部五组字符。机主点击「五组一致，允许诊断」，维修人员在终端输入 `YES`。任一处不同就拒绝。会话默认只读，机主可以暂停、取消任务、逐条审批命令或结束协助。
+
+网页资源内置，控制页面仅监听 127.0.0.1 的随机端口。首次打开限 2 分钟。刷新、关闭页面或页面心跳中断约 15 秒会退出程序，后台标签被浏览器休眠也可能触发。建议先点「结束协助」，再关闭页面。无图形环境时用下方命令行。
 
 ## 一次配对，连续诊断
 
-双方使用 v0.6。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
+双方使用 v0.7。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
 
 1. 机主运行 `.\mendlan.exe host 192.168.1.25:49761 --minutes 30`。
 2. 维修人员运行 `./mendlan join 192.168.1.25:49761`。
@@ -29,7 +38,7 @@
 - 主控标准输出是 JSON Lines，每行一个事件。按任务号 `id` 关联 `started`、`completed`、`failed` 和 `cancelled`。命令完成后检查 `result.exit_code`，标准输出和错误输出各保留前 2048 字节，超出时 `truncated` 为真。命令输出没有脱敏，完整实时输出使用原有单次模式。
 - 每次会话最多启动 32 项任务，同时最多 2 项，满载时拒绝新任务，不自动排队或重试。结果只发送一次，`jobs` 保留状态。不要在命令、提案或输出中包含密码，也不要将命令结果自动交给云端 AI。
 - 配对后开始计时，默认 30 分钟，可设 1–120 分钟。会话到期、标准输入关闭、心跳中断或任一端退出时停止会话。取消不能回滚已发生的修改，强制终止进程或系统服务接管的工作可能需要人工复核。使用 `close` 正常结束。
-- 持续会话手动指定地址。公告仅用于下方单次诊断。文件仍用独立配对和本机指定的路径。持续会话不保存登录凭据，不支持无人值守重连。
+- 持续会话可在 `host` 后加 `--announce`，主控使用 `discover --sessions`。不加 `--sessions` 仅查找单次诊断。文件仍用独立配对和本机指定的路径。持续会话不保存登录凭据，不支持无人值守重连。
 
 ## 单次诊断快速开始
 
@@ -40,7 +49,7 @@
 
 ### 发现不到设备
 
-只有加了 `--announce` 的只读监听会公告。等待期间每约 700 毫秒向所选私有 IPv4 网络发送 UDP 49760 公告，使用组播 239.255.77.76 和可用的子网广播。负载仅包含固定服务标识和 TCP 端口，同网段能看到发送端 IP。收到首个 TCP 连接后停止公告。公告不证明设备身份，也不授予访问权限。
+网页勾选发现或命令行 `serve`、`host` 加上 `--announce` 才会公告。等待期间每约 700 毫秒向所选私有 IPv4 网络发送 UDP 49760 公告，使用组播 239.255.77.76 和可用的子网广播。负载仅包含固定服务标识和 TCP 端口，同网段能看到发送端 IP。收到首个 TCP 连接后停止公告。公告不证明设备身份，也不授予访问权限。
 
 默认收听 3 秒，可用 `./mendlan discover --seconds 5 --interface 192.168.1.30` 指定主控机网卡。公告可能被热点、VPN 或防火墙过滤，空数组并不证明设备离线。可直接使用机主提供的地址和端口。IPv6 仅支持手动连接。若直连也失败，检查热点客户端隔离、网卡和防火墙，必要时换用其他可信局域网或网线。若批准已过期或连接被其他设备占用，重新启动监听并重新核对配对码。
 
@@ -60,13 +69,13 @@ umask 077
 
 `report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.6.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.7.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.6.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.7.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -88,7 +97,7 @@ umask 077
 
 | 操作 | 待修机 | 维修人员电脑 |
 | --- | --- | --- |
-| 持续会话 | `host` | `join` |
+| 持续会话 | `gui` 或 `host` | `join` |
 | 只读报告 | `serve` | `connect` |
 | 传给待修机 | `accept` | `upload` |
 | 取回文件 | `offer` | `download` |
@@ -182,7 +191,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v0.6.0
+python3 -B scripts/package.py target/artifacts target/dist/v0.7.0
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。

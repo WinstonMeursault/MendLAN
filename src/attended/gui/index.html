@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MendLAN 现场协助</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+<header><b><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#12634f"/><path d="M7 22V10l9 9 9-9v12" stroke="white" stroke-width="3" stroke-linejoin="round" fill="none"/><circle cx="16" cy="9" r="2.5" fill="#adf3bd"/></svg>MendLAN</b><span id="badge">正在连接</span></header>
+<main hidden>
+<section>
+<small>本机控制台　/　现场协助</small>
+<h1 id="title"></h1>
+<p id="tip"></p>
+<div id="idle">
+<label for="ip">本机网络</label><select id="ip"></select>
+<label for="minutes">配对后的协助时长</label>
+<select id="minutes"><option value="15">15 分钟</option><option value="30" selected>30 分钟</option><option value="60">1 小时</option><option value="120">2 小时</option></select>
+<label class="check"><input type="checkbox" id="announce">允许同一网络内的维修端发现这台电脑</label>
+<button id="start" class="primary wide">开始等待连接　→</button>
+</div>
+<div id="waiting" hidden>
+<pre id="address"></pre>
+<button id="copy">复制连接命令</button>
+<p id="hint"></p>
+</div>
+<div id="pairing" hidden>
+<pre id="code"></pre>
+<p>确认后，对方可反复获取最近 1–720 小时的脱敏诊断摘要。请在 60 秒内决定。</p>
+<button class="primary" id="pair">五组一致，允许诊断</button>
+</div>
+<div id="active" hidden>
+<div id="controls"><button id="pause">暂停协助</button><button id="review">开启逐条审批</button></div>
+<div id="proposal" hidden>
+<strong id="shell"></strong>
+<pre id="line"></pre>
+<p id="warning"></p>
+<div id="decision"><input id="phrase" autocomplete="off" aria-label="审批确认词" spellcheck="false"><button id="approve">批准本条</button></div>
+<button id="deny">拒绝本条</button>
+</div>
+
+</div>
+
+<button class="danger" id="stop" hidden>结束协助</button>
+<div id="history" hidden><h3>任务记录</h3><div id="tasks"></div></div>
+<p role="alert" id="error"></p>
+</section>
+<aside>
+<svg viewBox="0 0 264 122" aria-hidden="true" fill="none" stroke="#166552" stroke-width="3" stroke-linejoin="round">
+<path d="M0 101h264" stroke="#badaca"/>
+<rect x="14" y="28" width="83" height="54" rx="6" fill="#fff"/>
+<path d="M55 82v14m-20 1h40M165 90V46q0-6 6-6h66q6 0 6 6v44" fill="white"/>
+<path d="M156 90h96l-6 8h-84Z" fill="#abdfbe"/>
+<path d="M98 61h66" stroke-dasharray="4 5"/>
+<circle cx="131" cy="61" r="15" fill="#15634f"/>
+<path d="m124 61 5 5 9-10" stroke="white"/>
+<path d="M44 55h22M55 44v22m133-7 7 6-7 6m12 0h13"/>
+</svg>
+<h3>连接须知</h3>
+<p>让两台电脑接入同一可信网络或手机热点。只把连接地址告诉现场维修人员。</p>
+<p>默认只读。开启审批后，每条命令仍需双方单独确认。</p>
+<p>请保留此页面和终端。刷新或关闭页面会结束协助。</p>
+<strong id="priv"></strong>
+</aside>
+</main>
+<footer id="footer">本机页面，无需访问互联网</footer>
+</html>

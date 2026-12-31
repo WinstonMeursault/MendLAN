@@ -1,6 +1,6 @@
 [package]
 name = "mendlan"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
+getrandom = "0.4"
 if-addrs = "0.16.0"
 process-wrap = { version = "11", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -17,3 +18,4 @@ snow = "0.10"
 socket2 = "0.6"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "parsing"] }
+tiny_http = "0.12"

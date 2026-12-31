@@ -24,16 +24,25 @@ use std::{
 #[command(version, about = "MendLAN | Attended LAN diagnostics and maintenance")]
 struct Cli {
     #[command(subcommand)]
-    command: Action,
+    command: Option<Action>,
 }
 
 #[derive(Subcommand)]
 enum Action {
+    /// Open the local owner's browser console (default without arguments)
+    Gui {
+        /// Print the private URL without launching a browser
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Host one attended, time-limited session. Starts read-only.
     Host {
         address: SocketAddr,
         #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u64).range(1..=120))]
         minutes: u64,
+        /// Announce this attended listener for discover --sessions
+        #[arg(long)]
+        announce: bool,
     },
     /// Join an attended session. Read actions from stdin and emit JSON Lines.
     Join { address: SocketAddr },
@@ -56,10 +65,13 @@ enum Action {
     Upload { address: SocketAddr, path: PathBuf },
     /// Save an offered file at this local path
     Download { address: SocketAddr, path: PathBuf },
-    /// Listen for nearby read-only announcements; print candidate addresses as JSON
+    /// Listen for nearby diagnostic or attended announcements; print candidate addresses as JSON
     Discover {
         #[arg(long, default_value = "0.0.0.0")]
         interface: Ipv4Addr,
+        /// Show attended hosts for join instead of one-shot diagnostic listeners
+        #[arg(long)]
+        sessions: bool,
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=15))]
         seconds: u64,
     },
@@ -143,10 +155,10 @@ fn attended(socket: TcpStream) -> io::Result<()> {
 }
 
 fn listen(address: SocketAddr) -> io::Result<TcpStream> {
-    listen_with(address, false)
+    listen_with(address, None)
 }
 
-fn listen_with(address: SocketAddr, announce: bool) -> io::Result<TcpStream> {
+fn listen_with(address: SocketAddr, announce: Option<discovery::Kind>) -> io::Result<TcpStream> {
     if address.ip().is_unspecified() {
         return Err(io::Error::other("specify one local IP address"));
     }
@@ -155,8 +167,8 @@ fn listen_with(address: SocketAddr, announce: bool) -> io::Result<TcpStream> {
         "Waiting on {} for one connection. Ctrl+C to exit.",
         listener.local_addr()?
     );
-    let (socket, peer) = if announce {
-        discovery::accept(&listener)?
+    let (socket, peer) = if let Some(kind) = announce {
+        discovery::accept(&listener, Some(kind), || false)?
     } else {
         listener.accept()?
     };
@@ -166,10 +178,16 @@ fn listen_with(address: SocketAddr, announce: bool) -> io::Result<TcpStream> {
 }
 
 fn main() -> io::Result<()> {
-    match Cli::parse().command {
-        Action::Host { address, minutes } => {
-            attended::host(address, Duration::from_secs(minutes * 60))?
-        }
+    match Cli::parse()
+        .command
+        .unwrap_or(Action::Gui { no_open: false })
+    {
+        Action::Gui { no_open } => attended::gui::run(no_open)?,
+        Action::Host {
+            address,
+            minutes,
+            announce,
+        } => attended::host(address, Duration::from_secs(minutes * 60), announce)?,
         Action::Join { address } => attended::join(address)?,
         Action::Maintain {
             address,
@@ -196,9 +214,21 @@ fn main() -> io::Result<()> {
         Action::Report { input, format } => report::load(&input)?.emit(Some(format))?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        Action::Discover { interface, seconds } => {
-            let addresses = discovery::discover(interface, seconds)
-                .inspect_err(|_| eprintln!("{}", discovery::HINT))?;
+        Action::Discover {
+            interface,
+            seconds,
+            sessions,
+        } => {
+            let addresses = discovery::discover(
+                if sessions {
+                    discovery::Kind::Session
+                } else {
+                    discovery::Kind::Diagnostic
+                },
+                interface,
+                seconds,
+            )
+            .inspect_err(|_| eprintln!("{}", discovery::HINT))?;
             if addresses.is_empty() {
                 eprintln!("No announcements received. {}", discovery::HINT);
             } else {
@@ -207,7 +237,7 @@ fn main() -> io::Result<()> {
             println!("{}", serde_json::to_string(&addresses)?);
         }
         Action::Serve { address, announce } => {
-            let socket = listen_with(address, announce)?;
+            let socket = listen_with(address, announce.then_some(discovery::Kind::Diagnostic))?;
             let peer = socket.peer_addr()?;
             eprintln!(
                 "Peer {peer} requests system and driver details and up to 30 days of system events. Messages may contain personal data. No cloud upload permission."

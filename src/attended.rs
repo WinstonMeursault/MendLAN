@@ -1,7 +1,8 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
+pub mod gui;
 mod review;
 mod tasks;
-use crate::{approve, diagnostics, jobs, listen, privilege};
+use crate::{approve, diagnostics, jobs, listen_with, privilege};
 use mendlan::session::{Purpose, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,7 +42,11 @@ fn input() -> Receiver<String> {
     rx
 }
 
-fn pair(socket: TcpStream, client: bool) -> io::Result<Session> {
+fn pair(
+    socket: TcpStream,
+    client: bool,
+    approve: impl FnOnce(&str) -> bool,
+) -> io::Result<Session> {
     let control = socket.try_clone()?;
     let session = Session::pair_for(socket, client, Purpose::Attended, approve)?;
     control.set_read_timeout(Some(SILENCE))?;
@@ -123,7 +128,12 @@ impl Host {
         }
     }
 
-    fn serve(&mut self, mut session: Session, input: Receiver<String>) -> io::Result<()> {
+    fn serve(
+        &mut self,
+        mut session: Session,
+        input: Receiver<String>,
+        mut observe: impl FnMut(&Self),
+    ) -> io::Result<()> {
         let mut changed = true;
         loop {
             let frame = session.receive()?;
@@ -160,6 +170,7 @@ impl Host {
                 eprintln!("Local: {reply}");
                 events.push(reply);
             }
+            observe(self);
             if changed || status_requested {
                 events.push(self.status());
                 changed = false;
@@ -169,9 +180,9 @@ impl Host {
     }
 }
 
-pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
+pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Result<()> {
     let admin = privilege::elevated()?;
-    let socket = listen(address)?;
+    let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
         "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries (1-720 h). Keep this console open.",
         lifetime.as_secs() / 60
@@ -186,7 +197,7 @@ pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
         }
     );
     let interrupt = socket.try_clone()?;
-    let session = pair(socket, false)?;
+    let session = pair(socket, false, approve)?;
     // Unblock the network loop and let Tasks::drop reap every worker before exit.
     ctrlc::set_handler(move || {
         let _ = interrupt.shutdown(Shutdown::Both);
@@ -196,7 +207,7 @@ pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
         "Session ready. Owner: pause | resume | review | readonly | cancel ID | status | close"
     );
     let mut host = Host::new(lifetime, admin);
-    let result = host.serve(session, input());
+    let result = host.serve(session, input(), |_| {});
     drop(host);
     eprintln!("Session ended. Pair again to reconnect.");
     result
@@ -233,7 +244,7 @@ fn parse(line: &str) -> Option<Request> {
 
 pub fn join(address: SocketAddr) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
-    let mut session = pair(socket, true)?;
+    let mut session = pair(socket, true, approve)?;
     let mut initial = true;
     let input = input();
     eprintln!("Session ready. Operator: diagnose [HOURS] | jobs | cancel ID | exec LINE | close");
@@ -306,7 +317,7 @@ mod tests {
                 drop(tx);
                 Duration::from_secs(120)
             };
-            let worker = thread::spawn(move || Host::new(lifetime, false).serve(host, rx));
+            let worker = thread::spawn(move || Host::new(lifetime, false).serve(host, rx, |_| {}));
             client.send(br#"{"action":"status"}"#).unwrap();
             assert_eq!(client.receive().unwrap(), br#"[{"event":"closed"}]"#);
             worker.join().unwrap().unwrap();

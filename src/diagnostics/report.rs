@@ -181,7 +181,7 @@ impl Report {
 
 impl Summary {
     fn markdown(&self) {
-        println!("# MendLAN 维修报告\n\n**只读诊断 · {}**\n", self.platform);
+        println!("# MendLAN 维修报告\n\n**只读诊断（{}）**\n", self.platform);
         println!(
             "采集时段为 {} 至 {}（UTC）。共取得 {} 条驱动记录、{} 条事件。\n",
             self.start_utc, self.end_utc, self.driver_count, self.event_count
