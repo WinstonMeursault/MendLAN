@@ -69,6 +69,7 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         let _ = self.decision.try_send(false);
+        let _ = self.input.try_send("close".into());
         if let Some(socket) = self.shared.socket.lock().unwrap().take() {
             let _ = socket.shutdown(Shutdown::Both);
         }

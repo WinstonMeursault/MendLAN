@@ -55,10 +55,8 @@ fn pair(
     client: bool,
     approve: impl FnOnce(&str) -> bool,
 ) -> io::Result<Session> {
-    let control = socket.try_clone()?;
     let session = Session::pair_for(socket, client, Purpose::Attended, approve)?;
-    control.set_read_timeout(Some(SILENCE))?;
-    control.set_write_timeout(Some(SILENCE))?;
+    session.set_timeout(SILENCE)?;
     Ok(session)
 }
 
@@ -566,8 +564,13 @@ mod tests {
                 assert_eq!(reply[1]["paused"], action == "pause");
                 assert_eq!(reply[1]["review"]["enabled"], action != "pause");
             }
+            let closing = Instant::now();
             owner_tx.send("close".to_string()).unwrap();
             worker.join().unwrap().unwrap();
+            assert!(
+                closing.elapsed() < Duration::from_secs(2),
+                "socket blocked local shutdown"
+            );
         }
     }
 }
