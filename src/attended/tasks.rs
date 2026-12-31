@@ -83,8 +83,19 @@ impl Tasks {
         }
     }
 
+    pub fn drain_cancelled(&mut self, events: &mut Vec<Value>) {
+        self.collect(events, true)
+    }
+
     pub fn drain(&mut self, events: &mut Vec<Value>) {
+        self.collect(events, false)
+    }
+
+    fn collect(&mut self, events: &mut Vec<Value>, cancelled_only: bool) {
         for (index, task) in self.0.iter_mut().enumerate() {
+            if cancelled_only && task.state != "cancelling" {
+                continue;
+            }
             if !task.worker.as_ref().is_some_and(|w| w.is_finished()) {
                 continue;
             }

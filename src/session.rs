@@ -118,6 +118,14 @@ impl Session {
         Ok(session)
     }
 
+    /// Wake blocked network I/O on local cancellation, without exposing a raw connection.
+    pub fn interrupt_handle(&self) -> io::Result<impl FnOnce() + use<>> {
+        let socket = self.socket.try_clone()?;
+        Ok(move || {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        })
+    }
+
     pub fn send(&mut self, data: &[u8]) -> io::Result<()> {
         let mut buf = vec![0; 65535];
         let n = self.cipher.write_message(data, &mut buf).map_err(invalid)?;
