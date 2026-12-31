@@ -1,0 +1,261 @@
+# MendLAN v1.0 CLI and session API
+
+[English guide](../README.md) | [中文 API](API.zh-CN.md)
+
+This reference covers the public executable, interactive inputs and JSON output. The owner's loopback HTTP interface is private. For a first connection see the [quick start](../README.md#first-session).
+
+[Syntax](#syntax) / [Pairing](#pair) / [Diagnostics](#read) / [Logs](#logs) / [Session](#session) / [Approvals](#approve) / [Files](#files) / [Results](#results)
+
+<a id="syntax"></a>
+
+## 1. Invocation
+
+Run `./mendlan` on macOS/Linux or `.\mendlan.exe` in PowerShell. Examples use `mendlan` on PATH. Replace uppercase parameters, omit optional brackets, and choose one alternative separated by `|`. Prompts such as `YES` and `RUN` are literal, case-sensitive input.
+
+```text
+mendlan
+mendlan -h
+mendlan --help
+mendlan -V
+mendlan --version
+mendlan help [COMMAND]
+mendlan COMMAND -h
+mendlan COMMAND --help
+mendlan info
+```
+
+Running without arguments opens `gui`. Short and long help show usage. Replace COMMAND with a top-level command such as `logs`. Version prints the package version. `info` prints local OS and Rust architecture separated by a space, e.g. `macos aarch64`. The archive calls that architecture `arm64`.
+
+ADDRESS is a numeric socket address such as `192.168.1.25:49761` or `[fd00::25]:49761`. Listen on one address belonging to this machine. Wildcard binds are rejected. Listener port 0 requests a free port. Use the actual printed port on the other end. Use `127.0.0.1` only for local tests. Quote shell paths with spaces. A path is always local to the process receiving that argument.
+
+<a id="pair"></a>
+
+## 2. Pairing and discovery
+
+```text
+mendlan gui [--no-open]
+mendlan host ADDRESS [--minutes N] [--announce]
+mendlan join ADDRESS [--save PATH]
+mendlan discover [--interface IPV4] [--seconds N] [--sessions]
+```
+
+| Command | Behavior |
+| --- | --- |
+| `gui` | Owner. Opens a private browser page on 127.0.0.1. `--no-open` only prints the URL. Keep the terminal open. Never share that URL. Select an interface and duration, optionally enable discovery, then start waiting. The page must connect within 120 s. Refresh, close or heartbeat loss for about 15 s ends control. |
+| `host` | Owner. Accept one attended session. `--minutes` is 1–120, default 30, starting after pairing. `--announce` advertises while waiting. Without it, provide the address manually. |
+| `join` | Operator. Receive JSON Lines and type commands on stdin. `--save` creates a new local JSONL file after initial status validation. Existing files are refused. See [Results](#results). |
+| `discover` | Operator. Passive listening for `serve` announcements by default. `--sessions` selects `host` and GUI sessions. `--interface` is the operator's IPv4, default `0.0.0.0`. `--seconds` is 1–15, default 3. Output is a JSON array of candidate addresses. |
+
+Start the owner first. After connecting, compare all five groups in person. Each terminal user enters `YES` within 60 seconds. The GUI owner selects **五组一致，允许诊断**. Refuse a mismatch or an unexpected peer. Pair separately for each one-shot operation. Announcements use UDP 49760 on IPv4 and stop on connection. They do not prove identity. An empty list can indicate filtering or hotspot isolation. Use the owner's address directly, including for IPv6.
+
+```sh
+mendlan host 192.168.1.25:49761 --minutes 20 --announce
+```
+
+On the operator's computer, verify the candidate before joining.
+
+```sh
+mendlan discover --sessions --interface 192.168.1.30 --seconds 5
+mendlan join 192.168.1.25:49761 --save case.jsonl
+```
+
+<a id="read"></a>
+
+## 3. Diagnostic reports and snapshots
+
+```text
+mendlan diagnose [--hours H] [--format summary|markdown]
+mendlan serve ADDRESS [--announce]
+mendlan connect ADDRESS [--hours H] [--format summary|markdown]
+mendlan report INPUT [--format summary|markdown]
+mendlan inspect TOPIC
+```
+
+- `diagnose` collects locally. `serve` waits for one diagnostic request. `--announce` makes it visible to plain `discover`. The operator runs `connect`. The owner may press Enter to revoke during collection. Network reports are limited to 4 MiB. H is 1–720 hours, default 24.
+- Both `diagnose` and `connect` default to **raw JSON**, including event messages. With `connect`, raw data crosses the network even if the operator formats it locally. Use attended `diagnose` to send only a summary.
+- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Session JSONL, summaries and Markdown are not valid inputs.
+- `inspect` returns one JSON object with `topic`, `platform`, `collected_utc` and topic fields. Budget 25 seconds, maximum 20 KiB. Check `issue`, `issues`, missing and null values. A failed local query returns `topic` and `error` and exits nonzero.
+
+```sh
+mendlan diagnose --hours 12 --format summary
+mendlan diagnose --hours 1 | mendlan report - --format markdown
+mendlan report case.json --format summary
+mendlan inspect disk
+```
+
+For one remote report, start the first line on the owner and the second on the operator.
+
+```sh
+mendlan serve 192.168.1.25:49761 --announce
+mendlan connect 192.168.1.25:49761 --hours 24 --format summary
+```
+
+| TOPIC | What to look for |
+| --- | --- |
+| `system` | Build and boot time. Firmware when available on Windows or Linux. |
+| `hardware` | Filtered CPU, GPU and memory. Windows may add GPU driver versions, board and memory modules. |
+| `drivers` | Windows problem codes (up to 24) and selected drivers (48). Unix counts loaded modules and lists up to 48 versions. |
+| `disk` | Capacity and free space. Windows health and SMART lists are independent of volumes. Never pair by index. Mac reports system-volume SMART when available. Linux lacks SMART. |
+| `battery` | Charge, cycle count, design and full capacities where available. Compare the same battery and units only. |
+| `performance` | CPU, memory and disk snapshot. Mac disk sampling uses the first disk. |
+| `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. Mac counts .panic files and Linux counts .crash files. No dump contents. |
+| `network` | Counts private and link-local IPv4 addresses. No peer probes. |
+
+<a id="logs"></a>
+
+## 4. Log queries
+
+Run locally with the executable prefix. In an attended session start directly with `logs`. Select one window. Without a window the owner queries the last 24 hours.
+
+```text
+mendlan logs [--hours H] [FILTERS]
+mendlan logs --from START --to END [FILTERS]
+mendlan logs --around TIME [--minutes M] [FILTERS]
+
+FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
+          [--level critical|error|warning|info|all] [--page P] [--limit L] [--messages]
+```
+
+| Parameter | Behavior |
+| --- | --- |
+| `--hours H` | 1–720. Relative windows require page 1. |
+| `--from START --to END` | Up to 30 days. Dates are whole UTC days including END. RFC 3339 timestamps require Z or an offset and exclude END. Earliest year 1970, latest end year 9998. |
+| `--around TIME --minutes M` | Offset timestamp with 1–1440 minutes on each side, default 10. |
+| `--channel` | Windows `system` (default) or `application`. Unix supports only `system`. |
+| `--source` | Exact name, ASCII case-insensitive match. 1–96 ASCII letters, digits, spaces or `._-()`, no outer spaces. Use double quotes around names with spaces. Unix accepts only `kernel`. |
+| `--id` | Windows only. Up to 16 comma-separated integers in 0–65535. No spaces. Match any listed ID. Other filters apply together. |
+| `--level` | Minimum severity, inclusive. See the table below. |
+| `--limit L --page P` | L is 1–20, default 10. P starts at 1. P × L must not exceed 500. |
+| `--messages` | Include sensitive message excerpts. No extra prompt locally. Remote access requires separate approval for this page. |
+
+Use lowercase values in v1.0.0. `warning` is the spelling for WARN. Smaller level numbers mean higher severity.
+
+| `--level` | Included levels |
+| --- | --- |
+| `critical` | Critical (1) |
+| `error` | Critical and error (1–2) |
+| `warning` (default) | Critical, error and warning (1–3) |
+| `info` | Critical through information (1–4) |
+| `all` | Every level available from this source |
+
+Mac exposes kernel Fault (1) and Error (2). Linux reads kernel journal priorities 0–4 and maps them to levels 1–3. Both use event ID 0. Broader filters cannot add information records missing from the collector. Unix scans at most 501 candidates before applying the severity threshold. Narrow the time window if a scan was truncated.
+
+```sh
+mendlan logs --hours 6 --level error
+mendlan logs --around 2026-12-20T15:32:00+08:00 --minutes 10 --level warning
+mendlan logs --from 2026-12-20 --to 2026-12-22 --page 2 --limit 20
+```
+
+Windows examples. The event source must exist on the owner.
+
+```text
+logs --channel application --source "Application Error" --id 1000,1001 --level info
+logs --source nvlddmkm --hours 72
+logs --from 2026-12-20T00:00:00+08:00 --to 2026-12-21T00:00:00+08:00 --id 41,6008
+logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
+```
+
+Read `query` for the resolved UTC window, then `events` newest first. Each row includes `time`, `source`, `id` and `level`. Message requests add `message` and `message_truncated` (about 680 encoded JSON bytes per excerpt). The result limit is 20 KiB. Inspect `issues`, `truncated`, `has_more` and `next_page` separately. To continue, use the exact previous `query.from` and `query.to` with the same filters and page size. Each page rereads live logs. If `scan_limit`, `page_limit` or `events_partial` appears, shorten the window. Empty results do not rule out a fault.
+
+<a id="session"></a>
+
+## 5. Attended session input
+
+After pairing, type one line at a time **without** the executable name. Keep stdin open. Do not add CLI-only options. The GUI presents owner controls as buttons.
+
+| Who | Line | Effect |
+| --- | --- | --- |
+| Both | `status`, `jobs` | Show remaining time, permissions, pending requests and task states. Completed results are delivered only once. |
+| Operator | `capabilities` | Same status event. Check `protocol`, `version`, `inspect` and `logs`. |
+| Operator | `diagnose`, `diagnose H` | Filtered summary, default 24 hours, 1–720. No raw mode or `--hours` here. |
+| Operator | `inspect TOPIC` or `TOPIC` | Any of the eight [snapshot names](#read), e.g. `disk`. |
+| Operator | `logs [OPTIONS]` | All [log options](#logs). For sources with spaces use `--source "Application Error"`. Use shell help outside the session. |
+| Both | `cancel ID` | Cancel one running task using its numeric task ID. |
+| Owner | `pause` | Cancel all work, clear pending decisions and suspend new work. |
+| Owner | `resume` | Restore read-only service. Command review stays disabled. |
+| Owner | `review` | Accept command proposals while unpaused. Each needs approval. |
+| Owner | `readonly` | Revoke command review and pending log grants. Stop commands and message tasks. Ordinary diagnostics continue. |
+| Both | `close` | End the session. New connections need fresh pairing. |
+
+At most two tasks run concurrently and up to 32 can start per session. Busy requests are rejected immediately. Expiry, EOF or disconnection also ends the session. File transfer requires its own pairing. Protocol 1 supports optional capabilities. A v1 operator accepts legacy status without a version if the basic layout is valid. Unknown explicit revisions terminate the connection. Never infer operator permissions from a version number.
+
+<a id="approve"></a>
+
+## 6. One-page log consent and command approval
+
+**Message page.** The owner sees the resolved window, channel, filters, page, limit and task ID. Enter `SHARE ID` or `denylogs ID` within 60 seconds, or use the GUI. One decision covers one page. No command review is required. The next page requires fresh permission. A grant cannot be reused after denial, cancellation or timeout.
+
+**Attended command.** The owner enters `review`. The operator submits `exec LINE`, for example `exec echo ready`. The remainder of the line is the actual shell command. Do not quote the entire line as a single argument here.
+
+| Stage | Standard user | Already elevated |
+| --- | --- | --- |
+| Owner approves the exact proposal | `RUN TICKET` | `RUN ADMIN TICKET` |
+| Owner refuses or withdraws before execution | `deny TICKET` | `deny TICKET` |
+| Operator confirms the returned proposal | `RUN TICKET` | `RUN ADMIN TICKET` |
+
+Check the displayed shell, account privilege and entire command at each stage. One proposal can be pending. Each decision has 60 seconds. Use the actual proposal ticket, e.g. `RUN 3`. Once started, use the task ID for cancellation. The command result retains the first 2048 bytes of each stream as text and reports `exit_code`, `stdout`, `stderr` and `truncated`.
+
+**One-shot command.** Run the first command on the owner's machine and the second on the operator's. Pass LINE as one shell argument.
+
+```text
+mendlan maintain ADDRESS [--timeout SECONDS] [--require-admin]
+mendlan exec ADDRESS LINE
+```
+
+```sh
+mendlan maintain 192.168.1.25:49761 --timeout 60
+mendlan exec 192.168.1.25:49761 'echo ready'
+```
+
+`--timeout` is 1–86400 seconds, default 3600. `--require-admin` refuses to listen unless already elevated. After pairing, the owner and then the operator each enter `RUN` or `RUN ADMIN` **without a ticket** within 60 seconds. Any other answer declines. Press Enter during execution to cancel. The operator receives streamed stdout and stderr. Terminal display filters control bytes. The CLI propagates the reported shell exit code.
+
+Both modes run non-interactively using Windows PowerShell or Unix `/bin/sh` with the owner's current privileges. LINE permits printable ASCII and basic Chinese characters U+4E00–U+9FFF, up to 1024 UTF-8 bytes. No blank lines. Output is unredacted. A single line can perform multiple changes. Never include credentials or blindly run text from a log. Cancellation cannot undo changes or recall delivered data.
+
+<a id="files"></a>
+
+## 7. Single-file transfer
+
+```text
+mendlan accept ADDRESS DESTINATION
+mendlan upload ADDRESS SOURCE
+
+mendlan offer ADDRESS SOURCE
+mendlan download ADDRESS DESTINATION
+```
+
+Each pair below uses a new connection. Start the owner command first. Paths can differ between computers.
+
+| Direction / 方向 | Owner / 机主 | Operator / 主控 |
+| --- | --- | --- |
+| Upload / 上传 | `mendlan accept 192.168.1.25:49761 input.zip` | `mendlan upload 192.168.1.25:49761 "test file.zip"` |
+| Download / 下载 | `mendlan offer 192.168.1.25:49761 sample.zip` | `mendlan download 192.168.1.25:49761 copy.zip` |
+
+One regular file up to 1 GiB. Choose a trusted destination directory. Existing regular files require `OVERWRITE` on the receiver before pairing. Directories and final-component symlinks are rejected. Both users verify the pairing code. Press Enter during transfer to cancel. The receiver verifies size and SHA-256 before committing its temporary file. Check the destination before retrying if the receipt is lost. No automatic execution. Get separate permission for sensitive files.
+
+<a id="results"></a>
+
+## 8. Output and failure handling
+
+Prompts and operational notices go to stderr. Diagnostic data goes to stdout. Top-level success normally exits 0, CLI syntax errors exit 2, and other failures exit nonzero. One-shot `exec` can return the remote process's nonzero code. Inside `join`, inspect each JSON Lines event on stdout. Invalid input can produce only a warning on stderr. Do not wait for a task if no `started` event was received.
+
+| Event | Meaning |
+| --- | --- |
+| `status` | `protocol`, `version`, `paused`, `remaining_seconds`, `inspect`, `logs`, `tasks`, `review`, `log_request`. Check `review.pending.waiting_for` for `owner` or `operator`. |
+| `proposed` | A command ticket exists. Execution has not started. |
+| `started`, `cancelling` | Track work by `id`. A task's `kind` identifies its query or command. |
+| `completed` | Read `result`. A completed command may still have a nonzero exit code. |
+| `failed`, `cancelled` | No usable result. Check `reason` if present. |
+| `rejected` | Examples include `paused`, `read_only`, `busy`, `session_limit`, `unsupported`, `invalid_log_query`, `pending_review`, `pending_log_review`, `not_approved`, `not_running` and `invalid_request`. |
+| `closed` | Session ended normally. A lost connection may end the stream without this event. |
+
+Illustrative events with shortened fields follow. Other tasks can complete between these lines.
+
+```jsonl
+{"event":"started","kind":"disk","id":2}
+{"event":"completed","kind":"disk","id":2,"result":{"topic":"disk","issues":["smart_unavailable"]}}
+{"event":"rejected","reason":"read_only"}
+```
+
+- Collection failures include `component_missing`, `access_denied`, `timeout`, `unsupported`, `invalid_data`, `result_too_large`, `cancelled` and `collection_failed`. Inspect the available data before requesting more access.
+- A raw report contains `start`, `end`, `system`, `drivers`, `events`, `issues` and derived `restart_evidence`. A summary contains `platform`, `start_utc`, `end_utc`, `hardware`, `driver_count`, `event_count`, `findings`, `timeline` and `issues`. Each `event_index` refers to a zero-based row in that particular raw report. The timeline retains the latest 64 recognized rows.
+- `--save` writes `id`, `kind` and `result` for successful summaries, snapshots and log indexes. It excludes failed work, command output, log message pages and detected sensitive fields. Errors can stop saving while the session continues. Keep stderr visible. Raw stdout is more sensitive than this file. Filtered results can still identify a computer. Obtain separate consent before sharing with a cloud service.
