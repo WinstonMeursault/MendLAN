@@ -1,4 +1,4 @@
-# MendLAN v1.0.1 命令行与会话 API
+# MendLAN v1.1.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -95,11 +95,13 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `system` | 构建版本、启动时间。Windows / Linux 尝试读取固件版本。 |
 | `hardware` | 过滤后的 CPU、GPU、内存。Windows 另取可用的显卡驱动、主板和内存条信息。 |
 | `drivers` | Windows 设备问题代码最多 24 项，重点驱动最多 48 项。Unix 返回已加载模块统计及最多 48 条版本。 |
-| `disk` | 容量与剩余空间。Windows 卷、物理盘健康和 SMART 列表相互独立，不能按下标配对。Mac 尝试查询系统卷 SMART。Linux 无 SMART。 |
+| `disk` | 容量与可用空间。Windows 设备关联见下文。Mac 查询系统卷 SMART，Linux 不查询 SMART。 |
 | `battery` | 可用的电量、循环次数、设计及满充容量。仅比较同一电池且单位一致的数据。 |
 | `performance` | CPU、内存和磁盘快照。Mac 磁盘采样使用首盘。 |
 | `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
 | `network` | 统计私有和链路本地 IPv4 地址数量，不探测其他设备。 |
+
+Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。
 
 <a id="logs"></a>
 
@@ -112,6 +114,7 @@ mendlan logs [--hours H] [FILTERS]
 mendlan logs --from START --to END [FILTERS]
 mendlan logs --around TIME [--minutes M] [FILTERS]
 
+mendlan logs --cursor TOKEN [--messages]
 FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
           [--level critical|error|warning|info|all] [--page P] [--limit L] [--messages]
 ```
@@ -125,10 +128,11 @@ FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
 | `--source` | 完整来源名称，匹配时忽略 ASCII 大小写。限 1–96 个 ASCII 字母、数字、空格或 `._-()`，首尾无空格。名称含空格时用双引号。Unix 仅接受 `kernel`。 |
 | `--id` | 仅 Windows。最多 16 个 0–65535 的整数，逗号分隔，不加空格。匹配任一编号，同时满足其余筛选条件。 |
 | `--level` | 指定最低严重程度，包含该级及以上。见下表。 |
+| `--cursor TOKEN` | 只接受上页的 `next_cursor`，正文页必须再次加 `--messages`。不得附加时间、页码或其他筛选。 |
 | `--limit L --page P` | L 范围 1–20，默认 10。P 从 1 开始。本页首条须在前 500 条内。例如每页 7 条时，第 72 页可返回最后 3 条。 |
 | `--messages` | 包含敏感正文摘录。本机直接读取，远程需要为当前页单独授权。 |
 
-v1.0.1 使用小写等级值。WARN 对应的参数写法为 `warning`。等级数字越小越严重。
+等级不区分大小写，`WARN` 等同于 `warning`，查询结果使用规范小写值。数字越小越严重。
 
 | `--level` | 返回等级 |
 | --- | --- |
@@ -138,10 +142,10 @@ v1.0.1 使用小写等级值。WARN 对应的参数写法为 `warning`。等级�
 | `info` | 严重至信息（1–4） |
 | `all` | 当前来源能提供的全部等级 |
 
-Mac 仅提供内核 Fault（1）和 Error（2）。Linux 采集内核 journal 优先级 0–4，映射到等级 1–3。两者事件编号均为 0。放宽等级无法补齐采集器未读取的信息级记录。系统查询先按支持的等级筛选，再限量并多取一条判断是否超限，出现截断时请缩小时间范围。
+Windows 在事件源按等级筛选。Linux 内核 journal 优先级 0–2、3、4、5–6、7 分别映射为 1、2、3、4、5。Mac 内核 Fault、Error、Default/Info、Debug 分别映射为 1、2、4、5。Mac 没有独立警告级，查询 WARN、INFO、ALL 会提示 `warning_level_unavailable`。调试记录仅在 ALL 下可见，受系统留存限制。两个 Unix 平台的编号均为 0。仅 `logs` 接受等级参数。`diagnose` 维持原有范围，Windows 保留重启前后上下文。
 
 ```sh
-mendlan logs --hours 6 --level error
+mendlan logs --hours 6 --level ERROR
 mendlan logs --around 2026-12-20T15:32:00+08:00 --minutes 10 --level warning
 mendlan logs --from 2026-12-20 --to 2026-12-22 --page 2 --limit 20
 ```
@@ -155,7 +159,9 @@ logs --from 2026-12-20T00:00:00+08:00 --to 2026-12-21T00:00:00+08:00 --id 41,600
 logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 ```
 
-返回的 `query` 给出解析后的 UTC 时间窗。`events` 从新到旧，每行含 `time`、`source`、`id`、`level`。正文请求还返回 `message` 和 `message_truncated`，每条约限 680 个 JSON 编码字节。整页上限 20 KiB。分别检查 `issues`、`truncated`、`has_more` 和 `next_page`。翻页时改用上次 `query.from` 与 `query.to` 的精确时间，保持筛选和页大小不变。每页重新读取实时日志。遇到 `scan_limit`、`page_limit` 或 `events_partial` 时缩小窗口。空结果不能排除故障。
+返回的 `query` 给出解析后的 UTC 时间窗。`events` 从新到旧，每行含 `time`、`source`、`id`、`level`。正文请求还返回 `message` 和 `message_truncated`，每条约限 680 个 JSON 编码字节。整页上限 20 KiB。分别检查 `issues`、`truncated`、`has_more` 和 `next_page`。手动使用 `--page` 时改用上次 `query.from` 与 `query.to` 的精确时间，保持筛选和页大小不变。每页重新读取实时日志。遇到 `scan_limit`、`page_limit` 或 `events_partial` 时缩小窗口。空结果不能排除故障。
+
+优先使用 `logs --cursor TOKEN`。将 TOKEN 换成上页非空的 `next_cursor`，正文页使用 `logs --cursor TOKEN --messages`，每页重新授权。续查固定已解析的时间窗、筛选、页大小和正文模式，重新核对已读索引及下一条记录。若返回 `cursor_stale`，本页为空，请从第一页重查。游标包含筛选条件，不包含正文或授权。仅在同一设备上使用，仍受 500 条上限约束。旧主机缺少 `log_cursor` 时使用固定窗口加页码。若缺少 `log_levels`，旧版 Unix 主机可能只返回警告及以上。
 
 <a id="session"></a>
 

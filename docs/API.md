@@ -1,4 +1,4 @@
-# MendLAN v1.0.1 CLI and session API
+# MendLAN v1.1.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -95,11 +95,13 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `system` | Build and boot time. Firmware when available on Windows or Linux. |
 | `hardware` | Filtered CPU, GPU and memory. Windows may add GPU driver versions, board and memory modules. |
 | `drivers` | Windows problem codes (up to 24) and selected drivers (48). Unix counts loaded modules and lists up to 48 versions. |
-| `disk` | Capacity and free space. Windows health and SMART lists are independent of volumes. Never pair by index. Mac reports system-volume SMART when available. Linux lacks SMART. |
+| `disk` | Capacity and free space. See Windows links below. Mac checks system volume SMART when available. Linux omits SMART. |
 | `battery` | Charge, cycle count, design and full capacities where available. Compare the same battery and units only. |
 | `performance` | CPU, memory and disk snapshot. Mac disk sampling uses the first disk. |
 | `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. Mac counts .panic files and Linux counts .crash files. No dump contents. |
 | `network` | Counts private and link-local IPv4 addresses. No peer probes. |
+
+Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
 
 <a id="logs"></a>
 
@@ -112,6 +114,7 @@ mendlan logs [--hours H] [FILTERS]
 mendlan logs --from START --to END [FILTERS]
 mendlan logs --around TIME [--minutes M] [FILTERS]
 
+mendlan logs --cursor TOKEN [--messages]
 FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
           [--level critical|error|warning|info|all] [--page P] [--limit L] [--messages]
 ```
@@ -125,10 +128,11 @@ FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
 | `--source` | Exact name, ASCII case-insensitive match. 1–96 ASCII letters, digits, spaces or `._-()`, no outer spaces. Use double quotes around names with spaces. Unix accepts only `kernel`. |
 | `--id` | Windows only. Up to 16 comma-separated integers in 0–65535. No spaces. Match any listed ID. Other filters apply together. |
 | `--level` | Minimum severity, inclusive. See the table below. |
+| `--cursor TOKEN` | Supply the previous `next_cursor` alone. Repeat `--messages` for text pages. Omit all time, page and filter flags. |
 | `--limit L --page P` | L is 1–20, default 10. P starts at 1. The first row must be within the first 500 matches. With L = 7, page 72 can return the final three rows. |
 | `--messages` | Include sensitive message excerpts. No extra prompt locally. Remote access requires separate approval for this page. |
 
-Use lowercase values in v1.0.1. `warning` is the spelling for WARN. Smaller level numbers mean higher severity.
+Levels are case-insensitive. `WARN` means `warning`. Responses use canonical lowercase names. Smaller numbers indicate higher severity.
 
 | `--level` | Included levels |
 | --- | --- |
@@ -138,10 +142,10 @@ Use lowercase values in v1.0.1. `warning` is the spelling for WARN. Smaller leve
 | `info` | Critical through information (1–4) |
 | `all` | Every level available from this source |
 
-Mac exposes kernel Fault (1) and Error (2). Linux reads kernel journal priorities 0–4 and maps them to levels 1–3. Both use event ID 0. Broader filters cannot add information records missing from the collector. The native query applies supported severity thresholds before the row limit. An extra matching row detects overflow. Narrow the time window if a scan was truncated.
+Windows filters at source. Linux kernel journal priorities 0–2, 3, 4, 5–6 and 7 map to 1, 2, 3, 4 and 5. Mac kernel Fault, Error, Default/Info and Debug map to 1, 2, 4 and 5. Mac has no separate warning class and reports `warning_level_unavailable` for WARN, INFO and ALL. Debug requires ALL and depends on retention. Both Unix platforms use ID 0. Only `logs` accepts the threshold. `diagnose` keeps its existing scope including Windows restart context.
 
 ```sh
-mendlan logs --hours 6 --level error
+mendlan logs --hours 6 --level ERROR
 mendlan logs --around 2026-12-20T15:32:00+08:00 --minutes 10 --level warning
 mendlan logs --from 2026-12-20 --to 2026-12-22 --page 2 --limit 20
 ```
@@ -155,7 +159,9 @@ logs --from 2026-12-20T00:00:00+08:00 --to 2026-12-21T00:00:00+08:00 --id 41,600
 logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 ```
 
-Read `query` for the resolved UTC window, then `events` newest first. Each row includes `time`, `source`, `id` and `level`. Message requests add `message` and `message_truncated` (about 680 encoded JSON bytes per excerpt). The result limit is 20 KiB. Inspect `issues`, `truncated`, `has_more` and `next_page` separately. To continue, use the exact previous `query.from` and `query.to` with the same filters and page size. Each page rereads live logs. If `scan_limit`, `page_limit` or `events_partial` appears, shorten the window. Empty results do not rule out a fault.
+Read `query` for the resolved UTC window, then `events` newest first. Each row includes `time`, `source`, `id` and `level`. Message requests add `message` and `message_truncated` (about 680 encoded JSON bytes per excerpt). The result limit is 20 KiB. Inspect `issues`, `truncated`, `has_more` and `next_page` separately. For manual `--page` requests, use the exact previous `query.from` and `query.to` with the same filters and page size. Each page rereads live logs. If `scan_limit`, `page_limit` or `events_partial` appears, shorten the window. Empty results do not rule out a fault.
+
+Prefer `logs --cursor TOKEN`. Replace TOKEN with the last non-null `next_cursor` for the same computer. For text use `logs --cursor TOKEN --messages` with fresh approval each time. This pins the resolved window, filters, size and text mode, then rechecks the returned index prefix and the next record. An empty page with `cursor_stale` means restart at page one. Cursors contain filters and carry no text or grants. The 500-row cap still applies. Fall back to fixed windows and page numbers if `log_cursor` is absent. Without `log_levels`, older Unix hosts may only return warnings or higher.
 
 <a id="session"></a>
 
