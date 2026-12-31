@@ -31,6 +31,7 @@ with ExitStack() as cleanup:
     assert json.loads(client.stdout.readline())["event"] == "status"
     send(client, "checkup")
     running = set()
+    expected = 9
     while True:
         row = json.loads(client.stdout.readline())
         if row["event"] == "started":
@@ -40,11 +41,17 @@ with ExitStack() as cleanup:
         elif row["event"] in ("completed", "failed", "cancelled"):
             running.remove(row["id"])
         elif row["event"] == "checkup_finished":
-            assert row["total"] == row["finished"] == 9 and not running
+            assert row["total"] == row["finished"] == expected and not running
+            if expected == 9:
+                expected = 2
+                send(client, "checkup network")
+                continue
             break
     send(client, "close")
     assert client.wait(timeout=8) == owner.wait(timeout=8) == 0
     data = json.loads(subprocess.check_output([sys.argv[1], "report", str(path), "--format", "summary"]))
-    assert not data["legacy_unverified"] and len(data["records"]) == 9
+    assert not data["legacy_unverified"] and len(data["records"]) == 11
+    assert {r["focus"] for r in data["records"]} == {"basic", "network"}
     assert all(r["recorded_utc"] for r in data["records"])
+    assert "维修报告" in subprocess.check_output([sys.argv[1], "report", str(path)]).decode()
     print("Read-only checkup and JSONL conversion passed")

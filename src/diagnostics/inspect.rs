@@ -63,7 +63,24 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
             .iter()
             .filter(|i| matches!(i.ip(),std::net::IpAddr::V4(ip) if ip.is_link_local()))
             .count();
-        json!({"private_ipv4_count":private,"link_local_ipv4_count":local})
+        let count = interfaces
+            .iter()
+            .map(|i| &i.name)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let mut network = json!({"private_ipv4_count":private,"link_local_ipv4_count":local,"interface_count":count});
+        #[cfg(windows)]
+        match windows(topic, deadline, cancel) {
+            Ok(config) => {
+                for key in ["gateway_configured", "dns_configured"] {
+                    network[key] = config[key].clone();
+                }
+            }
+            Err(_) => network["issues"] = json!(["gateway_unavailable", "dns_unavailable"]),
+        }
+        #[cfg(unix)]
+        super::unix::network(&mut network, deadline, cancel);
+        network
     } else {
         #[cfg(unix)]
         {

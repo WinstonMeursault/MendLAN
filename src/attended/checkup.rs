@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Default)]
 pub(super) struct Checkup {
+    focus: &'static str,
     pending: VecDeque<&'static str>,
     active: BTreeSet<usize>,
     running: BTreeSet<usize>,
@@ -17,23 +18,56 @@ pub(super) struct Checkup {
 
 impl Checkup {
     pub fn input(&mut self, line: &str) -> Option<Request> {
-        match line.trim() {
-            "checkup" if self.total == 0 && !self.paused => {
-                self.pending = [
-                    "system",
-                    "hardware",
-                    "disk",
-                    "battery",
-                    "performance",
-                    "drivers",
-                    "crash",
-                    "network",
-                    "diagnose 24",
-                ]
-                .into();
+        let line = line.trim();
+        if line == "checkup" || line.starts_with("checkup ") {
+            let (focus, steps): (&str, &[&str]) = match line {
+                "checkup" => (
+                    "basic",
+                    &[
+                        "system",
+                        "hardware",
+                        "disk",
+                        "battery",
+                        "performance",
+                        "drivers",
+                        "crash",
+                        "network",
+                        "diagnose 24",
+                    ],
+                ),
+                "checkup crash" => ("crash", &["crash", "diagnose 72", "drivers"]),
+                "checkup gpu" => ("gpu", &["hardware", "drivers", "diagnose 48"]),
+                "checkup slow" => ("slow", &["performance", "disk", "hardware"]),
+                "checkup battery" => ("battery", &["battery", "performance"]),
+                "checkup disk" => ("disk", &["disk", "diagnose 72"]),
+                "checkup network" => ("network", &["network", "drivers"]),
+                "checkup app" => (
+                    "app",
+                    &[
+                        "logs --channel application --hours 24 --level info --id 1000,1001,1002 --limit 20",
+                        "crash",
+                        "performance",
+                    ],
+                ),
+                _ => return None,
+            };
+            if self.total != 0 || self.paused {
+                println!(
+                    "{}",
+                    json!({"event":"rejected","reason":if self.paused{"paused"}else{"busy"}})
+                );
+            } else {
+                self.focus = focus;
+                self.pending.extend(steps.iter().copied());
                 self.total = self.pending.len();
-                println!("{}", json!({"event":"checkup_started","total":self.total}));
+                println!(
+                    "{}",
+                    json!({"event":"checkup_started","focus":focus,"total":self.total})
+                );
             }
+            return Some(Request::Poll);
+        }
+        match line {
             "cancel checkup" if self.total > 0 => {
                 self.cancelled = true;
                 self.limited += self.pending.len();
@@ -43,7 +77,7 @@ impl Checkup {
                     println!("{}", self.progress());
                 }
             }
-            "checkup" | "cancel checkup" => println!(
+            "cancel checkup" => println!(
                 "{}",
                 json!({"event":"rejected","reason":if self.paused{"paused"}else if self.total==0{"not_running"}else{"busy"}})
             ),
@@ -64,6 +98,11 @@ impl Checkup {
             return parse(line).expect("fixed checkup step");
         }
         Request::Poll
+    }
+
+    pub fn focus(&self, event: &Value) -> Option<&'static str> {
+        let id = event["id"].as_u64()? as usize;
+        self.active.contains(&id).then_some(self.focus)
     }
 
     pub fn observe(&mut self, event: &Value) -> Option<Value> {
@@ -108,13 +147,21 @@ impl Checkup {
             }
             _ => return None,
         }
-        Some(self.progress())
+        let mut progress = self.progress();
+        if event["event"] == "completed" {
+            progress["id"] = json!(id);
+            progress["guidance"] = json!(diagnostics::advice::assess(
+                event["kind"].as_str().unwrap_or_default(),
+                &event["result"]
+            ));
+        }
+        Some(progress)
     }
 
     fn progress(&mut self) -> Value {
         let finished = self.total - self.active.len() - self.pending.len();
         let done = finished == self.total;
-        let event = json!({"event":if done{"checkup_finished"}else{"checkup_progress"},"total":self.total,"finished":finished,"limited":self.limited,"cancelled":self.cancelled});
+        let event = json!({"event":if done{"checkup_finished"}else{"checkup_progress"},"focus":self.focus,"total":self.total,"finished":finished,"limited":self.limited,"cancelled":self.cancelled});
         if done {
             self.total = 0;
             self.limited = 0;
@@ -127,6 +174,22 @@ impl Checkup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plans_only_use_read_only_steps() {
+        for focus in ["crash", "gpu", "slow", "battery", "disk", "network", "app"] {
+            let mut q = Checkup::default();
+            q.input(&format!("checkup {focus}")).unwrap();
+            assert_eq!(q.focus, focus);
+            for line in q.pending {
+                match parse(line).unwrap() {
+                    Request::Inspect { .. } | Request::Diagnose { .. } => (),
+                    Request::Logs { query } => assert!(!query.messages),
+                    _ => panic!("unexpected request"),
+                }
+            }
+        }
+        assert!(Checkup::default().input("checkup exec").is_none());
+    }
     #[test]
     fn limited_checks_pause_resume_and_cancel() {
         let mut q = Checkup::default();

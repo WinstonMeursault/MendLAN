@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, io};
 struct Row {
     id: u8,
     kind: String,
+    focus: Option<String>,
     event: Option<String>,
     reason: Option<String>,
     session: Option<String>,
@@ -56,7 +57,10 @@ fn reason(s: &str) -> &str {
 }
 
 // Do not copy arbitrary keys, provider strings, cursor contents or narrative text.
-fn facts(data: &Value) -> io::Result<Value> {
+fn facts(data: &Value, depth: usize) -> io::Result<Value> {
+    if depth > 3 {
+        return Err(invalid());
+    }
     let mut out = json!({});
     for (k, v) in data.as_object().ok_or_else(invalid)? {
         if v.is_null() {
@@ -73,14 +77,29 @@ fn facts(data: &Value) -> io::Result<Value> {
             | "time"
             | "latest_utc"
             | "latest_modified_utc" => json!(utc(timestamp(v.as_str().ok_or_else(invalid)?)?)?),
-            "coverage" | "query" | "hardware" => facts(v)?,
+            "cpu" | "gpu" if v.is_array() => Value::Array(
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .take(16)
+                    .filter_map(|item| {
+                        let name = item.as_str().or_else(|| item["model"].as_str())?;
+                        super::super::hardware::product(name).map(|model| json!(model))
+                    })
+                    .collect(),
+            ),
+            "coverage" | "query" | "hardware" => facts(v, depth + 1)?,
             "events" | "findings" | "bugchecks" | "volumes" | "physical_disks" | "disks"
             | "batteries" | "problems" | "partitions" => {
                 let rows = v.as_array().ok_or_else(invalid)?;
                 if rows.len() > 64 {
                     return Err(invalid());
                 }
-                Value::Array(rows.iter().map(facts).collect::<io::Result<_>>()?)
+                Value::Array(
+                    rows.iter()
+                        .map(|v| facts(v, depth + 1))
+                        .collect::<io::Result<_>>()?,
+                )
             }
             "issues" => Value::Array(
                 v.as_array()
@@ -244,6 +263,13 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             }
             _ => return Err(invalid()),
         };
+        let focus = match row.focus.as_deref() {
+            Some(
+                s @ ("basic" | "crash" | "gpu" | "slow" | "battery" | "disk" | "network" | "app"),
+            ) => s,
+            None => "manual",
+            _ => return Err(invalid()),
+        };
         let kind = row.kind.as_str();
         if !matches!(kind, "logs" | "diagnose") && Topic::from_str(kind, false).is_err() {
             return Err(invalid());
@@ -277,12 +303,13 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
                     ));
                 }
                 platform = platform.or(os);
-                facts(r)?
+                facts(r, 0)?
             }
             _ => return Err(invalid()),
         };
+        let guidance = crate::diagnostics::advice::assess(kind, &data);
         records.push(
-            json!({"id":row.id,"kind":kind,"event":state,"recorded_utc":recorded,"data":data}),
+            json!({"id":row.id,"kind":kind,"event":state,"recorded_utc":recorded,"focus":focus,"data":data,"guidance":guidance}),
         );
     }
     if records.is_empty() {
@@ -305,13 +332,22 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             }
             for row in records {
                 println!(
-                    "\n## 任务 {}  {}  {}\n",
+                    "\n## 任务 {}  {} / {}  {}\n",
                     row["id"],
+                    row["focus"].as_str().unwrap(),
                     row["kind"].as_str().unwrap(),
                     row["event"].as_str().unwrap()
                 );
                 if let Some(t) = row["recorded_utc"].as_str() {
                     println!("记录时间 {t}\n")
+                }
+                for note in row["guidance"].as_array().unwrap() {
+                    println!(
+                        "- 观测　{}\n- 可能原因　{}\n- 建议　{}\n",
+                        note["observation"].as_str().unwrap(),
+                        note["hypothesis"].as_str().unwrap(),
+                        note["suggestion"].as_str().unwrap()
+                    );
                 }
                 for (key, value) in row["data"].as_object().unwrap() {
                     println!("- `{key}`  `{value}`")

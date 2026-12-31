@@ -165,6 +165,11 @@ try {
             }
             if ($partial -or $keys.Count -gt 8) { $issues += 'battery_links_partial' }
         }
+        'network' {
+            $configs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True')
+            $r.gateway_configured = [bool]($configs | Where-Object { $_.DefaultIPGateway })
+            $r.dns_configured = [bool]($configs | Where-Object { $_.DNSServerSearchOrder })
+        }
         'performance' {
             $os = Get-CimInstance Win32_OperatingSystem
             $r.available_memory_bytes = [uint64]$os.FreePhysicalMemory * 1024

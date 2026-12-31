@@ -267,7 +267,7 @@ pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Resu
     let admin = privilege::elevated()?;
     let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
-        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, gateway and DNS configuration flags, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
         lifetime.as_secs() / 60
     );
     eprintln!(
@@ -381,7 +381,7 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
     let mut batch = checkup::Checkup::default();
     let input = input();
     eprintln!(
-        "Session ready. Operator: checkup | cancel checkup | diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
+        "Session ready. Operator: checkup [crash|gpu|slow|battery|disk|network|app] | cancel checkup | diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
     );
     loop {
         let request = if initial {
@@ -463,7 +463,7 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
             }
             writeln!(io::stdout(), "{event}")?;
             if let Some(file) = out.as_mut()
-                && let Err(e) = export::append(file, &event)
+                && let Err(e) = export::append(file, &event, batch.focus(&event))
             {
                 eprintln!("Stopped saving diagnostic results: {}", e.kind());
                 out = None;

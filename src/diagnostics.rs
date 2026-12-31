@@ -1,3 +1,4 @@
+pub mod advice;
 mod hardware;
 pub mod inspect;
 pub mod logs;

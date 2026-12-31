@@ -55,7 +55,7 @@ pub(crate) fn sensitive(value: &Value) -> bool {
     }
 }
 
-pub(super) fn append(save: &mut Save, event: &Value) -> io::Result<()> {
+pub(super) fn append(save: &mut Save, event: &Value, focus: Option<&str>) -> io::Result<()> {
     let Some(kind) = event["kind"].as_str() else {
         return Ok(());
     };
@@ -86,6 +86,9 @@ pub(super) fn append(save: &mut Save, event: &Value) -> io::Result<()> {
             .format(&Rfc3339)
             .map_err(io::Error::other)?;
         let mut row = json!({"session":save.session,"recorded_utc":recorded,"event":state,"id":id,"kind":kind,"result":result});
+        if let Some(name) = focus {
+            row["focus"] = json!(name);
+        }
         if failed {
             row["result"] = Value::Null;
             row["reason"] = json!(match event["reason"].as_str() {
@@ -129,6 +132,7 @@ mod tests {
             append(
                 &mut output,
                 &json!({"event":"completed","kind":kind,"id":1,"result":result}),
+                None,
             )
             .unwrap();
             assert_eq!(output.file.metadata().unwrap().len(), 0, "{kind}");
@@ -144,12 +148,12 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         let mut event = json!({"event":"completed","kind":"logs","id":1,"result":{"query":{"messages":false},"events":[]}});
-        append(&mut file, &event).unwrap();
+        append(&mut file, &event, None).unwrap();
         event["result"]["events"] = json!([{"message":"private"}]);
-        append(&mut file, &event).unwrap();
+        append(&mut file, &event, None).unwrap();
         for kind in ["command", "log_messages", "unknown", "diagnose"] {
             event["kind"] = json!(kind);
-            append(&mut file, &event).unwrap();
+            append(&mut file, &event, None).unwrap();
         }
         let rows = std::fs::read_to_string(path).unwrap();
         assert_eq!(rows.lines().count(), 1);
