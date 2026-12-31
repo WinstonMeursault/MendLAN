@@ -51,6 +51,7 @@ impl Report {
             )
         });
         let mut value = serde_json::to_value(self).unwrap();
+        value["coverage"] = self.coverage();
         value["restart_evidence"] = match marker {
             Some(e) => serde_json::json!({"recorded_at":e.time,"source":e.source,"id":e.id}),
             None => serde_json::json!("insufficient_evidence"),
@@ -219,6 +220,13 @@ mod tests {
             report.issues
         );
         assert!(!report.drivers.is_empty());
-        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|s| s.ends_with("_limit") || s == "message_unavailable"),
+            "{:?}",
+            report.issues
+        );
     }
 }

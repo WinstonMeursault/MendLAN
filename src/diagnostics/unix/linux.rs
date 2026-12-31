@@ -70,7 +70,7 @@ pub(super) fn drivers(_: &Probe) -> io::Result<Vec<Driver>> {
                 version,
             })
         })
-        .take(512)
+        .take(513)
         .collect())
 }
 
@@ -91,7 +91,9 @@ pub(super) fn events(
     end: OffsetDateTime,
     issues: &mut Vec<String>,
     limit: usize,
+    level: Level,
 ) -> io::Result<Vec<Event>> {
+    let end = end - time::Duration::nanoseconds(1);
     let rows = p.read(
         "/usr/bin/journalctl",
         &[
@@ -99,9 +101,13 @@ pub(super) fn events(
             "--no-pager",
             "--output=json",
             &format!("--lines={limit}"),
-            "--priority=warning",
+            match level {
+                Level::Critical => "--priority=crit",
+                Level::Error => "--priority=err",
+                _ => "--priority=warning",
+            },
             "--since",
-            &format!("@{}", start.unix_timestamp()),
+            &format!("@{}.{:06}", start.unix_timestamp(), start.microsecond()),
             "--until",
             &format!("@{}.{:06}", end.unix_timestamp(), end.microsecond()),
             "_TRANSPORT=kernel",

@@ -120,7 +120,7 @@ impl Query {
             || end - start > Duration::days(30)
             || !(1..=20).contains(&self.limit)
             || self.page == 0
-            || u32::from(self.page) * u32::from(self.limit) > 500
+            || u32::from(self.page - 1) * u32::from(self.limit) >= 500
             || self.id.len() > 16
             || self.source.as_ref().is_some_and(|s| !valid_source(s))
         {
@@ -192,9 +192,9 @@ impl Window {
         }
         matched.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         let offset = usize::from((q.page - 1) * q.limit);
-        let limit = usize::from(q.limit);
+        let limit = usize::from(q.limit).min(500 - offset);
         let more = matched.len() > offset + limit;
-        let can_page = more && offset + 2 * limit <= 500;
+        let can_page = more && offset + limit < 500;
         if more && !can_page {
             issues.push("page_limit".into());
         }
@@ -220,7 +220,16 @@ impl Window {
         }
         issues.sort_unstable();
         issues.dedup();
-        json!({"query":self.scope(),"events":events,"next_page":can_page.then_some(q.page+1),
+        let source = if cfg!(unix) {
+            "kernel"
+        } else if q.channel == Channel::Application {
+            "application"
+        } else {
+            "system"
+        };
+        let coverage = json!({"source":source,"from":utc(self.start),"to":utc(self.end),"count":events.len(),
+            "truncated":issues.iter().any(|i|matches!(i.as_str(),"scan_limit"|"page_limit"|"events_partial"|"invalid_time")),"issues":issues});
+        json!({"query":self.scope(),"coverage":coverage,"events":events,"next_page":can_page.then_some(q.page+1),
             "has_more":more,"truncated":!issues.is_empty(),"issues":issues})
     }
 
@@ -273,7 +282,14 @@ impl Window {
     fn read(&self, cancel: &dyn Fn() -> bool, issues: &mut Vec<String>) -> io::Result<Vec<Row>> {
         use std::time::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_secs(45);
-        let events = super::unix::kernel(self.start, self.end, deadline, cancel, issues)?;
+        let events = super::unix::kernel(
+            self.start,
+            self.end,
+            self.query.level,
+            deadline,
+            cancel,
+            issues,
+        )?;
         if events.len() >= 501 {
             issues.push("scan_limit".into())
         }
@@ -332,6 +348,22 @@ mod tests {
             assert!(query(&format!("logs {bad}")).is_err(), "{bad}")
         }
     }
+    #[test]
+    fn last_partial_page_is_reachable() {
+        let args = "logs --from 2026-12-01 --to 2026-12-01 --limit 7 --page";
+        let rows = |n| (0..n).map(|_| row("01T00:00:00", 2)).collect();
+        let first = query(&format!("{args} 71")).unwrap();
+        assert_eq!(first.page(rows(497), vec![])["has_more"], false);
+        assert_eq!(first.page(rows(498), vec![])["next_page"], 72);
+        let last = query(&format!("{args} 72")).unwrap();
+        let page = last.page(rows(500), vec![]);
+        assert_eq!(page["events"].as_array().unwrap().len(), 3);
+        assert_eq!(page["coverage"]["count"], 3);
+        assert_eq!(page["truncated"], false);
+        assert_eq!(last.page(rows(501), vec![])["truncated"], true);
+        assert!(query(&format!("{args} 73")).is_err());
+    }
+
     #[test]
     fn id_source_and_scan_limit() {
         let mut w = query("logs --from 2026-12-01 --to 2026-12-01 --limit 20 --page 25").unwrap();
