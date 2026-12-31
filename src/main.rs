@@ -75,6 +75,8 @@ enum Action {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=15))]
         seconds: u64,
     },
+    /// Query event metadata in a bounded time window
+    Logs(diagnostics::logs::Query),
     /// Read one local diagnostic snapshot without collecting a full report
     Inspect { topic: diagnostics::inspect::Topic },
     /// Show the local build target
@@ -215,6 +217,7 @@ fn main() -> io::Result<()> {
         Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Report { input, format } => report::load(&input)?.emit(Some(format))?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
+        Action::Logs(query) => println!("{}", query.resolve()?.run(&|| false)?),
         Action::Inspect { topic } => match diagnostics::inspect::inspect(topic, &|| false) {
             Ok(data) => println!("{data}"),
             Err(e) => {

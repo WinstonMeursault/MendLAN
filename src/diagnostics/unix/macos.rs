@@ -60,12 +60,13 @@ pub(super) fn events(
     start: OffsetDateTime,
     end: OffsetDateTime,
     issues: &mut Vec<String>,
+    limit: usize,
 ) -> io::Result<Vec<Event>> {
     // Search newest first so busy machines do not scan days of Unified Log to fill 100 slots.
     let mut until = end;
     let mut result = vec![];
     let mut seconds = 30;
-    while until > start && result.len() < 100 {
+    while until > start && result.len() < limit {
         let from = start.max(until - time::Duration::seconds(seconds));
         let rows = p.read(
             "/usr/bin/log",
@@ -79,7 +80,10 @@ pub(super) fn events(
                 "--start",
                 &format!("@{}", from.unix_timestamp()),
                 "--end",
-                &format!("@{}", until.unix_timestamp()),
+                &format!(
+                    "@{}",
+                    until.unix_timestamp() + i64::from(until.nanosecond() != 0)
+                ),
                 "--predicate",
                 r#"process == "kernel" AND (messageType == error OR messageType == fault)"#,
             ],
@@ -94,7 +98,7 @@ pub(super) fn events(
         for line in rows.lines().rev() {
             if let Some(e) = serde_json::from_str(line).ok().and_then(|row| parse(&row)) {
                 result.push(e);
-                if result.len() == 100 {
+                if result.len() == limit {
                     break;
                 }
             }

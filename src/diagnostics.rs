@@ -1,5 +1,6 @@
 mod hardware;
 pub mod inspect;
+pub mod logs;
 pub mod report;
 #[cfg(unix)]
 mod unix;
