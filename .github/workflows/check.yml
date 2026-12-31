@@ -51,6 +51,9 @@ jobs:
       - run: cargo build --locked --release
       - run: python3 tests/loopback.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 4
+      - name: Verify local browser controls
+        run: python3 tests/gui.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
+        timeout-minutes: 1
       - name: Verify attended sessions
         run: python3 tests/attended.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 4

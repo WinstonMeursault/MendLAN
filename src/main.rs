@@ -24,11 +24,17 @@ use std::{
 #[command(version, about = "MendLAN | Attended LAN diagnostics and maintenance")]
 struct Cli {
     #[command(subcommand)]
-    command: Action,
+    command: Option<Action>,
 }
 
 #[derive(Subcommand)]
 enum Action {
+    /// Open the local owner's browser console (default without arguments)
+    Gui {
+        /// Print the private URL without launching a browser
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Host one attended, time-limited session. Starts read-only.
     Host {
         address: SocketAddr,
@@ -172,7 +178,11 @@ fn listen_with(address: SocketAddr, announce: Option<discovery::Kind>) -> io::Re
 }
 
 fn main() -> io::Result<()> {
-    match Cli::parse().command {
+    match Cli::parse()
+        .command
+        .unwrap_or(Action::Gui { no_open: false })
+    {
+        Action::Gui { no_open } => attended::gui::run(no_open)?,
         Action::Host {
             address,
             minutes,
