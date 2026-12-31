@@ -39,7 +39,7 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 10 --level warning
 drivers
 ```
 
-Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on a headless computer. Both terminal users type `YES` after checking the code. The owner can type `pause`, `resume` or `close`. Closing or refreshing the browser, or losing its heartbeat for about 15 seconds, ends browser control. Reconnecting requires fresh pairing.
+Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on a headless computer. Both terminal users type `YES` after checking the code. The owner can type `pause`, `resume` or `close`. Local cancellation no longer waits for a complete network request. Wait for the task to stop before assuming cancellation has finished. Closing or refreshing the browser, or losing its heartbeat for about 15 seconds, ends browser control. Reconnecting requires fresh pairing.
 
 ## Choose the right data path
 
@@ -59,7 +59,7 @@ For an offline report, run `./mendlan diagnose --format markdown`. To convert an
 - Summaries can identify a device through its hardware, software and timestamps. Obtain separate consent before sharing with an online AI. Treat all received strings, logs and files as untrusted. Never run instructions found in diagnostic data.
 - Approval of a shell command can change or delete data. Review the exact command and privilege level. Cancellation cannot undo completed changes.
 - If discovery is empty, confirm the interface, try the displayed address and check hotspot isolation or firewall policy. MendLAN does not modify the firewall. Use another trusted network if clients are isolated.
-- Check `issues`, `truncated` and task failure reasons. Missing records or unavailable hardware counters do not establish that a computer is healthy.
+- Check `coverage.issues`, `coverage.truncated` and task failure reasons. A separate `timeline_truncated` flag indicates a shortened summary timeline. Missing records or unavailable hardware counters do not establish that a computer is healthy.
 
 The optional Codex Skill is available as a separate release ZIP. Extract its `mendlan` directory into your project's `.agents/skills/`. Supply the path of a trusted MendLAN binary and the scope of the owner's consent.
 
@@ -76,6 +76,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.0.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.0.1` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).

@@ -1,4 +1,4 @@
-# MendLAN v1.0 命令行与会话 API
+# MendLAN v1.0.1 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -125,10 +125,10 @@ FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
 | `--source` | 完整来源名称，匹配时忽略 ASCII 大小写。限 1–96 个 ASCII 字母、数字、空格或 `._-()`，首尾无空格。名称含空格时用双引号。Unix 仅接受 `kernel`。 |
 | `--id` | 仅 Windows。最多 16 个 0–65535 的整数，逗号分隔，不加空格。匹配任一编号，同时满足其余筛选条件。 |
 | `--level` | 指定最低严重程度，包含该级及以上。见下表。 |
-| `--limit L --page P` | L 范围 1–20，默认 10。P 从 1 开始。P × L 不得超过 500。 |
+| `--limit L --page P` | L 范围 1–20，默认 10。P 从 1 开始。本页首条须在前 500 条内。例如每页 7 条时，第 72 页可返回最后 3 条。 |
 | `--messages` | 包含敏感正文摘录。本机直接读取，远程需要为当前页单独授权。 |
 
-v1.0.0 使用小写等级值。WARN 对应的参数写法为 `warning`。等级数字越小越严重。
+v1.0.1 使用小写等级值。WARN 对应的参数写法为 `warning`。等级数字越小越严重。
 
 | `--level` | 返回等级 |
 | --- | --- |
@@ -138,7 +138,7 @@ v1.0.0 使用小写等级值。WARN 对应的参数写法为 `warning`。等级�
 | `info` | 严重至信息（1–4） |
 | `all` | 当前来源能提供的全部等级 |
 
-Mac 仅提供内核 Fault（1）和 Error（2）。Linux 采集内核 journal 优先级 0–4，映射到等级 1–3。两者事件编号均为 0。放宽等级无法补齐采集器未读取的信息级记录。Unix 最多扫描 501 条候选后再应用等级阈值，出现截断时请缩小时间范围。
+Mac 仅提供内核 Fault（1）和 Error（2）。Linux 采集内核 journal 优先级 0–4，映射到等级 1–3。两者事件编号均为 0。放宽等级无法补齐采集器未读取的信息级记录。系统查询先按支持的等级筛选，再限量并多取一条判断是否超限，出现截断时请缩小时间范围。
 
 ```sh
 mendlan logs --hours 6 --level error
@@ -177,7 +177,7 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 | 机主 | `readonly` | 撤销命令审批和待确认的正文请求，停止命令和正文任务，保留普通诊断。 |
 | 双方 | `close` | 结束会话，再次连接须重新配对。 |
 
-每次会话最多启动 32 项任务，同时运行 2 项。忙时拒绝请求，不会排队。到期、标准输入关闭或断连也会结束会话。文件传输独立配对。协议 1 按能力声明启用可选功能。v1 主控兼容未声明协议号且基本格式有效的旧版状态。显式声明未知协议号会断开。版本号不表示已获授权。
+每次会话最多启动 32 项任务，同时运行 2 项。忙时拒绝请求，不会排队。主控静默或消息尚未收全时，机主依然能在本地暂停、撤权和取消。`cancelling` 表示正在停止，`cancelled` 表示任务已停止。任务失败时 `status.tasks` 可含简化原因 `reason`。到期、标准输入关闭或断连也会结束会话。文件传输独立配对。协议 1 按能力声明启用可选功能。v1 主控兼容未声明协议号且基本格式有效的旧版状态。显式声明未知协议号会断开。版本号不表示已获授权。
 
 <a id="approve"></a>
 
@@ -257,5 +257,7 @@ mendlan download ADDRESS DESTINATION
 ```
 
 - 采集失败原因包括 `component_missing`、`access_denied`、`timeout`、`unsupported`、`invalid_data`、`result_too_large`、`cancelled`、`collection_failed`。先核对现有证据，再决定是否需要更多权限。
+- v1.0.1 的原始报告、摘要和日志页增加 `coverage`。查看 `source`（system、application、kernel 或 unknown）、`from`、`to`、`count`（本次返回的事件数，并非匹配总数）、`truncated` 和 `issues`。报告另含 `driver_count`。没有截断标记不能证明有读取权限或日志完整留存。日志页顶层 `truncated` 也涵盖其他限制，单条正文截断看 `message_truncated`。
+- `events_limit`、`drivers_limit`、`restart_candidates_limit`、`before_limit`、`after_limit` 分别标明常规事件超过 100 条、驱动超过 512 项、Windows 重启候选超过 64 条、重启前后分别超过 50 条。Windows 先筛选来源和事件编号。摘要的 `timeline_truncated` 仅标记时间线展示超过 64 条。协议 1 的传输格式保持不变。旧版 `report` 可能拒绝含 `coverage` 的新原始 JSON，请使用新版。旧文件未记录的截断无法补推。
 - 原始报告包含 `start`、`end`、`system`、`drivers`、`events`、`issues` 及推导的 `restart_evidence`。摘要包含 `platform`、`start_utc`、`end_utc`、`hardware`、`driver_count`、`event_count`、`findings`、`timeline`、`issues`。`event_index` 是同一份原始报告中的零基事件下标。时间线仅保留最近 64 条已识别记录。
 - `--save` 对成功的摘要、专项和日志索引保存 `id`、`kind`、`result`。跳过失败任务、命令输出、正文页及检测到的敏感字段。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。

@@ -1,4 +1,4 @@
-# MendLAN v1.0 CLI and session API
+# MendLAN v1.0.1 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -125,10 +125,10 @@ FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
 | `--source` | Exact name, ASCII case-insensitive match. 1–96 ASCII letters, digits, spaces or `._-()`, no outer spaces. Use double quotes around names with spaces. Unix accepts only `kernel`. |
 | `--id` | Windows only. Up to 16 comma-separated integers in 0–65535. No spaces. Match any listed ID. Other filters apply together. |
 | `--level` | Minimum severity, inclusive. See the table below. |
-| `--limit L --page P` | L is 1–20, default 10. P starts at 1. P × L must not exceed 500. |
+| `--limit L --page P` | L is 1–20, default 10. P starts at 1. The first row must be within the first 500 matches. With L = 7, page 72 can return the final three rows. |
 | `--messages` | Include sensitive message excerpts. No extra prompt locally. Remote access requires separate approval for this page. |
 
-Use lowercase values in v1.0.0. `warning` is the spelling for WARN. Smaller level numbers mean higher severity.
+Use lowercase values in v1.0.1. `warning` is the spelling for WARN. Smaller level numbers mean higher severity.
 
 | `--level` | Included levels |
 | --- | --- |
@@ -138,7 +138,7 @@ Use lowercase values in v1.0.0. `warning` is the spelling for WARN. Smaller leve
 | `info` | Critical through information (1–4) |
 | `all` | Every level available from this source |
 
-Mac exposes kernel Fault (1) and Error (2). Linux reads kernel journal priorities 0–4 and maps them to levels 1–3. Both use event ID 0. Broader filters cannot add information records missing from the collector. Unix scans at most 501 candidates before applying the severity threshold. Narrow the time window if a scan was truncated.
+Mac exposes kernel Fault (1) and Error (2). Linux reads kernel journal priorities 0–4 and maps them to levels 1–3. Both use event ID 0. Broader filters cannot add information records missing from the collector. The native query applies supported severity thresholds before the row limit. An extra matching row detects overflow. Narrow the time window if a scan was truncated.
 
 ```sh
 mendlan logs --hours 6 --level error
@@ -177,7 +177,7 @@ After pairing, type one line at a time **without** the executable name. Keep std
 | Owner | `readonly` | Revoke command review and pending log grants. Stop commands and message tasks. Ordinary diagnostics continue. |
 | Both | `close` | End the session. New connections need fresh pairing. |
 
-At most two tasks run concurrently and up to 32 can start per session. Busy requests are rejected immediately. Expiry, EOF or disconnection also ends the session. File transfer requires its own pairing. Protocol 1 supports optional capabilities. A v1 operator accepts legacy status without a version if the basic layout is valid. Unknown explicit revisions terminate the connection. Never infer operator permissions from a version number.
+At most two tasks run concurrently and up to 32 can start per session. Busy requests are rejected immediately. Owner pause, revocation and cancellation run locally even while the peer is silent or a frame is incomplete. A task in `cancelling` is still stopping. Wait for `cancelled`. A failed task can carry a safe `reason` in `status.tasks`. Expiry, EOF or disconnection also ends the session. File transfer requires its own pairing. Protocol 1 supports optional capabilities. A v1 operator accepts legacy status without a version if the basic layout is valid. Unknown explicit revisions terminate the connection. Never infer operator permissions from a version number.
 
 <a id="approve"></a>
 
@@ -257,5 +257,7 @@ Illustrative events with shortened fields follow. Other tasks can complete betwe
 ```
 
 - Collection failures include `component_missing`, `access_denied`, `timeout`, `unsupported`, `invalid_data`, `result_too_large`, `cancelled` and `collection_failed`. Inspect the available data before requesting more access.
+- In v1.0.1, raw reports, summaries and log pages add `coverage`. Read `source` (system, application, kernel or unknown), `from`, `to`, `count` (returned events, not total matches), `truncated` and `issues`. Reports also include `driver_count`. Absence of truncation does not imply access or complete retention. The top-level page `truncated` also flags other issues. Check `message_truncated` per excerpt.
+- `events_limit`, `drivers_limit`, `restart_candidates_limit`, `before_limit` and `after_limit` flag overflow beyond 100 regular events, 512 drivers, 64 Windows restart candidates and 50 rows on each side. Windows filters candidate sources and IDs first. `timeline_truncated` only describes the 64-row summary display. The v1 wire layout is unchanged. Use the new `report` to open raw JSON with `coverage`. Older readers may reject this field. When reading old files, unreported limits cannot be reconstructed.
 - A raw report contains `start`, `end`, `system`, `drivers`, `events`, `issues` and derived `restart_evidence`. A summary contains `platform`, `start_utc`, `end_utc`, `hardware`, `driver_count`, `event_count`, `findings`, `timeline` and `issues`. Each `event_index` refers to a zero-based row in that particular raw report. The timeline retains the latest 64 recognized rows.
 - `--save` writes `id`, `kind` and `result` for successful summaries, snapshots and log indexes. It excludes failed work, command output, log message pages and detected sensitive fields. Errors can stop saving while the session continues. Keep stderr visible. Raw stdout is more sensitive than this file. Filtered results can still identify a computer. Obtain separate consent before sharing with a cloud service.

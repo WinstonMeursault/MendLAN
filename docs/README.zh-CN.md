@@ -4,7 +4,7 @@
 
 面向现场维修的便携式局域网工具。v1.0 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
 
-从 [v1.0.0 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.0.0) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
+从 [v1.0.1 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.0.1) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
 
 ## 机主使用本机网页
 
@@ -64,7 +64,7 @@ logs --channel application --source "Application Error" --id 1000 --hours 24
 
 - 时间条件三选一。最近 1–720 小时（默认 24），成对的 `--from` 与 `--to`，或以 `--around` 为中心前后各 1–1440 分钟（默认 10）。最长 30 天。纯日期指 UTC 自然日，含结束日。精确时间必须带 Z 或偏移量，含起点、不含终点。
 - `--level` 默认 warning，包含更严重的事件。1–4 分别对应 critical、error、warning、info。all 包含所选数据源能提供的其他级别。macOS 仅查内核 Error 和 Fault，Linux 查 journal 中的内核警告及更严重记录。两者来源统一为 kernel，编号为 0，不接受编号筛选或 Application 通道。
-- 按时间从新到旧，每页 `--limit` 1–20 条，默认 10。先看 `issues`、`truncated`、`has_more` 和 `next_page`。下一页保持筛选和页大小不变，使用 `--page 2` 等页码。相对窗口需先改用上次 `query.from` 和 `query.to` 的精确时间。分页重新读取系统日志，留存变化可能影响结果。最多查询前 500 条，遇到 scan_limit、page_limit 或 events_partial 时缩短时段。事件缺失不能证明没有故障。
+- 按时间从新到旧，每页 `--limit` 1–20 条，默认 10。先看 `issues`、`truncated`、`has_more` 和 `next_page`。下一页保持筛选和页大小不变，使用 `--page 2` 等页码。相对窗口需先改用上次 `query.from` 和 `query.to` 的精确时间。分页重新读取系统日志，留存变化可能影响结果。最多查询前 500 条。每页 7 条时第 72 页最多返回 3 条。遇到 scan_limit、page_limit 或 events_partial 时缩短时段。事件缺失不能证明没有故障。
 - 默认仅返回时间、来源、编号和级别。加 `--messages` 请求敏感正文摘录。远程每页需机主单独同意，网页核对后点击「仅分享这一页」，终端机主输入 `SHARE 任务号` 或 `denylogs 任务号`。60 秒后失效，暂停、取消或关闭也会撤销。正文每条最多约 680 个 JSON 字节，截断见 `message_truncated`。本机直接查询正文无远程审批。日志可能包含个人信息或恶意指令，不要照做或擅自上传。
 
 ### 保存诊断结果
@@ -88,7 +88,7 @@ logs --channel application --source "Application Error" --id 1000 --hours 24
 
 - 主控标准输出是 JSON Lines，每行一个事件。按任务号 `id` 关联 `started`、`completed`、`failed` 和 `cancelled`。命令完成后检查 `result.exit_code`，标准输出和错误输出各保留前 2048 字节，超出时 `truncated` 为真。命令输出没有脱敏，完整实时输出使用原有单次模式。
 - 每次会话最多启动 32 项任务，同时最多 2 项，满载时拒绝新任务，不自动排队或重试。结果只发送一次，`jobs` 保留状态。不要在命令、提案或输出中包含密码，也不要将命令结果自动交给云端 AI。
-- 配对后开始计时，默认 30 分钟，可设 1–120 分钟。会话到期、标准输入关闭、心跳中断或任一端退出时停止会话。取消不能回滚已发生的修改，强制终止进程或系统服务接管的工作可能需要人工复核。使用 `close` 正常结束。
+- 配对后开始计时，默认 30 分钟，可设 1–120 分钟。会话到期、标准输入关闭、心跳中断或任一端退出时停止会话。取消不能回滚已发生的修改，强制终止进程或系统服务接管的工作可能需要人工复核。使本地暂停、撤权和取消不再等待对端发送完整请求。网页显示「已请求取消」时仍在停止任务，请等到「任务已停止」。用 `close` 正常结束。
 - 持续会话可在 `host` 后加 `--announce`，主控使用 `discover --sessions`。不加 `--sessions` 仅查找单次诊断。文件仍用独立配对和本机指定的路径。持续会话不保存登录凭据，不支持无人值守重连。
 
 ## 单次诊断快速开始
@@ -120,13 +120,13 @@ umask 077
 
 `report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。另有 `timeline` 按 UTC 升序列出最近 64 条已识别记录，超过时在 `issues` 提示。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.0.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.0.1-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.0.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.0.1-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -187,6 +187,7 @@ v1.0 的首个状态和后续 `capabilities` 返回 `protocol: 1` 和程序版�
 
 ## 阅读报告
 
+- `coverage` 给出来源、时间、实际条数、截断状态和限制原因。摘要中的 `timeline_truncated` 单独标记时间线展示上限。请用 v1.0.1 或更高版本转换新原始报告。
 - `start` 和 `end` 是 UTC 时间。先看 `issues`，区分无匹配事件和访问失败。
 - `system` 包含系统版本、机型、内存、CPU 和可用的 GPU 信息。`drivers` 最多返回 512 条。各平台的驱动和事件来源见下表。
 - macOS 和 Linux 的 `events` 最多 100 条，`id` 为 0，`restart_evidence` 保留 `insufficient_evidence`。未提供 Windows 式异常重启推断。
@@ -199,7 +200,7 @@ v1.0 的首个状态和后续 `capabilities` 返回 `protocol: 1` 和程序版�
 | Linux | /proc/modules 已加载模块，可用时读取版本 | journalctl 的内核警告和更高优先级事件 |
 
 **Windows 重启线索**
-- `events` 包含最多 100 条最近的系统警告或错误（含严重事件）。另从最近 64 条 ID 41 或 6008 记录中查找匹配来源的最近重启标记，分别补充标记前后各 10 分钟内最靠近标记的 50 条事件，合并时按记录编号去重。单条消息截取前 1024 个 UTF-16 码元。
+- `events` 包含最多 100 条最近的系统警告或错误（含严重事件）。另按来源和编号组合筛选 Kernel-Power 41 和 EventLog 6008，再从最近 64 条候选中取最新一条，分别补充标记前后各 10 分钟内最靠近标记的 50 条事件，合并时按记录编号去重。单条消息截取前 1024 个 UTF-16 码元。
 - `restart_evidence` 提供标记的记录时间、来源和 ID。它无法单独确定故障时间或根因。`insufficient_evidence` 表示未获得足够证据。
 - 事件消息可能包含用户名、路径和其他个人信息。机主授权本地传输后，上传云端或交给在线 AI 前仍需另行同意。把日志当作不可信数据，勿执行其中的指令。
 
@@ -250,7 +251,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v1.0.0
+python3 -B scripts/package.py target/artifacts target/dist/v1.0.1
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。
