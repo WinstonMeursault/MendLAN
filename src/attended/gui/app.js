@@ -61,7 +61,8 @@ function render(data) {
       $("tasks").textContent = tasks.length ? "" : "暂无任务";
       for (const t of tasks) {
         const row = document.createElement("div");
-        row.textContent = "#" + t.id + (t.kind === "command" ? " 命令　" : " 诊断　") +
+        const label = {command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"}[t.kind];
+        row.textContent = "#" + t.id + " " + label + "　" +
           ({running:"进行中",completed:"已完成",failed:"失败",cancelled:"已取消",cancelling:"取消中"})[t.state];
         if (t.state === "running") {
           const btn = document.createElement("button");

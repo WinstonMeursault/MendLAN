@@ -20,6 +20,21 @@ pub enum Topic {
     Network,
 }
 
+impl Topic {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Hardware => "hardware",
+            Self::Drivers => "drivers",
+            Self::Disk => "disk",
+            Self::Battery => "battery",
+            Self::Performance => "performance",
+            Self::Crash => "crash",
+            Self::Network => "network",
+        }
+    }
+}
+
 pub fn reason(e: &io::Error) -> &'static str {
     match e.kind() {
         io::ErrorKind::NotFound => "component_missing",

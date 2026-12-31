@@ -69,6 +69,11 @@ with ExitStack() as cleanup:
         assert "findings" in done["result"] and "events" not in done["result"]
     send(client, "jobs")
     assert [t["state"] for t in event(client, "status")["tasks"]] == ["completed"] * 2
+    send(client, "capabilities")
+    assert "system" in event(client,"status")["inspect"]
+    send(client, "inspect system")
+    assert event(client, "started")["kind"] == "system"
+    assert event(client, "completed")["result"]["boot_utc"]
     send(host, "close")
     event(client, "closed")
     assert client.wait(timeout=8) == host.wait(timeout=8) == 0

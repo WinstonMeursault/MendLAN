@@ -89,6 +89,7 @@ impl Tasks {
                 continue;
             }
             let result = task.worker.take().unwrap().join();
+            let mut reason = None;
             let data = if task.stop.load(Ordering::Acquire) {
                 task.state = "cancelled";
                 Value::Null
@@ -97,11 +98,19 @@ impl Tasks {
                 value
             } else {
                 task.state = "failed";
+                reason = Some(match result {
+                    Ok(Err(e)) => crate::diagnostics::inspect::reason(&e),
+                    _ => "worker_failed",
+                });
                 Value::Null
             };
             let id = index + 1;
             eprintln!("Task {id}: {}", task.state);
-            events.push(json!({"event":task.state,"kind":task.kind,"id":id,"result":data}));
+            let mut event = json!({"event":task.state,"kind":task.kind,"id":id,"result":data});
+            if let Some(reason) = reason {
+                event["reason"] = json!(reason);
+            }
+            events.push(event);
         }
     }
 }
@@ -121,6 +130,24 @@ impl Drop for Tasks {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn failed_task_has_only_a_safe_reason() {
+        let mut tasks = Tasks::default();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        tasks.start("disk", deadline, |_| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "private path",
+            ))
+        });
+        let mut events = vec![];
+        while events.is_empty() && Instant::now() < deadline {
+            tasks.drain(&mut events);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(events[0]["reason"], "access_denied");
+        assert!(!events[0].to_string().contains("private"));
+    }
     #[test]
     fn independent_cancellation_and_capacity() {
         let mut tasks = Tasks::default();
