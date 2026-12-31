@@ -10,18 +10,30 @@ use std::{
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 76);
 const PORT: u16 = 49760;
-const PREFIX: &[u8] = b"MendLAN/1/diagnose ";
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Diagnostic,
+    Session,
+}
+impl Kind {
+    fn prefix(self) -> &'static [u8] {
+        match self {
+            Self::Diagnostic => b"MendLAN/1/diagnose ",
+            Self::Session => b"MendLAN/7/session ",
+        }
+    }
+}
 pub const HINT: &str = "Try the displayed IP:port manually. Check the interface, firewall and hotspot client isolation. If peers are isolated, use another trusted LAN or a cable.";
 
 fn local(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local() || ip.is_loopback()
 }
 
-fn parse(source: SocketAddr, packet: &[u8]) -> Option<SocketAddrV4> {
+fn parse(kind: Kind, source: SocketAddr, packet: &[u8]) -> Option<SocketAddrV4> {
     let SocketAddr::V4(source) = source else {
         return None;
     };
-    let bytes = packet.strip_prefix(PREFIX)?;
+    let bytes = packet.strip_prefix(kind.prefix())?;
     let port = u16::from_be_bytes(bytes.try_into().ok()?);
     (port != 0 && local(*source.ip())).then(|| SocketAddrV4::new(*source.ip(), port))
 }
@@ -43,7 +55,7 @@ fn broadcast(ip: Ipv4Addr, mask: Ipv4Addr) -> Option<Ipv4Addr> {
     (!ip.is_loopback() && mask.to_bits().count_ones() <= 30 && local(dest)).then_some(dest)
 }
 
-fn announce(addr: SocketAddrV4, rx: mpsc::Receiver<()>) -> io::Result<()> {
+fn announce(kind: Kind, addr: SocketAddrV4, rx: mpsc::Receiver<()>) -> io::Result<()> {
     let socket = UdpSocket::bind((*addr.ip(), 0))?;
     let multicast = socket2::SockRef::from(&socket)
         .set_multicast_if_v4(addr.ip())
@@ -52,7 +64,7 @@ fn announce(addr: SocketAddrV4, rx: mpsc::Receiver<()>) -> io::Result<()> {
     let subnet = mask(*addr.ip())
         .and_then(|m| broadcast(*addr.ip(), m))
         .filter(|_| socket.set_broadcast(true).is_ok());
-    let packet = [PREFIX, &addr.port().to_be_bytes()].concat();
+    let packet = [kind.prefix(), &addr.port().to_be_bytes()].concat();
     loop {
         let sent = multicast && socket.send_to(&packet, (GROUP, PORT)).is_ok();
         let fallback = subnet.is_some_and(|ip| socket.send_to(&packet, (ip, PORT)).is_ok());
@@ -65,30 +77,55 @@ fn announce(addr: SocketAddrV4, rx: mpsc::Receiver<()>) -> io::Result<()> {
     }
 }
 
-pub fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
+pub fn accept(
+    listener: &TcpListener,
+    kind: Option<Kind>,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<(TcpStream, SocketAddr)> {
+    let wait = || {
+        listener.set_nonblocking(true)?;
+        while !cancelled() {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    stream.set_nonblocking(false)?;
+                    return Ok((stream, peer));
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(75))
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::ErrorKind::Interrupted.into())
+    };
+    let Some(kind) = kind else { return wait() };
     let address = listener.local_addr()?;
     let SocketAddr::V4(addr) = address else {
         eprintln!("IPv6 requires manual connection.");
-        return listener.accept();
+        return wait();
     };
     if !local(*addr.ip()) {
         eprintln!("Announcements require a private IPv4 address. Use manual connection.");
-        return listener.accept();
+        return wait();
     }
     let (stop, rx) = mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            if let Err(e) = announce(addr, rx) {
+            if let Err(e) = announce(kind, addr, rx) {
                 eprintln!("Announcement unavailable ({e}). Manual connection still enabled.");
             }
         });
-        let connection = listener.accept();
+        let connection = wait();
         drop(stop);
         connection
     })
 }
 
-pub fn discover(interface: Ipv4Addr, seconds: u64) -> io::Result<BTreeSet<SocketAddrV4>> {
+pub fn discover(
+    kind: Kind,
+    interface: Ipv4Addr,
+    seconds: u64,
+) -> io::Result<BTreeSet<SocketAddrV4>> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
     socket.set_reuse_address(true)?;
     socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into())?;
@@ -111,7 +148,7 @@ pub fn discover(interface: Ipv4Addr, seconds: u64) -> io::Result<BTreeSet<Socket
         socket.set_read_timeout(Some(left))?;
         match socket.recv_from(&mut bytes) {
             Ok((n, source)) => {
-                if let Some(addr) = parse(source, &bytes[..n])
+                if let Some(addr) = parse(kind, source, &bytes[..n])
                     && selected.is_none_or(|m| (*addr.ip() & m) == (interface & m))
                 {
                     found.insert(addr);
@@ -157,20 +194,25 @@ mod tests {
     #[test]
     fn only_exact_private_announcements() {
         let source = "192.168.1.2:1234".parse().unwrap();
-        let packet = [PREFIX, &49761u16.to_be_bytes()].concat();
+        let kind = Kind::Diagnostic;
+        let packet = [kind.prefix(), &49761u16.to_be_bytes()].concat();
+        assert!(parse(Kind::Session, source, &packet).is_none());
+        let live = [Kind::Session.prefix(), &49761u16.to_be_bytes()].concat();
+        assert!(parse(kind, source, &live).is_none());
+        assert!(parse(Kind::Session, source, &live).is_some());
         assert_eq!(
-            parse(source, &packet).unwrap().to_string(),
+            parse(kind, source, &packet).unwrap().to_string(),
             "192.168.1.2:49761"
         );
         for bad in [
             b"".as_slice(),
-            PREFIX,
+            kind.prefix(),
             b"MendLAN/1/diagnose \0\0",
             b"MendLAN/1/diagnose 1.2.3.4:1234",
             b"MendLAN/1/command xx",
         ] {
-            assert!(parse(source, bad).is_none());
+            assert!(parse(kind, source, bad).is_none());
         }
-        assert!(parse("203.0.113.1:1234".parse().unwrap(), &packet).is_none());
+        assert!(parse(kind, "203.0.113.1:1234".parse().unwrap(), &packet).is_none());
     }
 }

@@ -1,7 +1,7 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
 mod review;
 mod tasks;
-use crate::{approve, diagnostics, jobs, listen, privilege};
+use crate::{approve, diagnostics, jobs, listen_with, privilege};
 use mendlan::session::{Purpose, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -169,9 +169,9 @@ impl Host {
     }
 }
 
-pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
+pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Result<()> {
     let admin = privilege::elevated()?;
-    let socket = listen(address)?;
+    let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
         "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries (1-720 h). Keep this console open.",
         lifetime.as_secs() / 60
