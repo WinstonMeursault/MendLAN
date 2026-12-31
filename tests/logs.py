@@ -43,7 +43,9 @@ with ExitStack() as cleanup:
     for p in [client, owner]:
         send(p, "YES")
     status = receive("status")
-    assert status["logs"] and status["log_levels"]
+    assert status["logs"] and status["log_levels"] and status["log_cursor"]
+    send(client, "logs --cursor invalid --messages")
+    assert receive("rejected")["reason"] == "invalid_log_query"
     send(client, "logs --limit 100")
     assert receive("rejected")["reason"] == "invalid_log_query"
     send(client, "logs --hours 1 --limit 2 --level WaRn")

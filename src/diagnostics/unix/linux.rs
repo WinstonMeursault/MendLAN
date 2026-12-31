@@ -78,6 +78,7 @@ fn parse(row: &Value) -> Option<Event> {
     let micros = row["__REALTIME_TIMESTAMP"].as_str()?.parse::<i128>().ok()?;
     let timestamp = OffsetDateTime::from_unix_timestamp_nanos(micros.checked_mul(1000)?).ok()?;
     Some(Event {
+        record: row["__CURSOR"].as_str().unwrap_or_default().into(),
         time: utc(timestamp),
         source: format!("kernel/priority-{}", row["PRIORITY"].as_str()?),
         id: 0,

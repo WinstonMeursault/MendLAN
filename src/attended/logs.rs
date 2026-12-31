@@ -124,6 +124,28 @@ mod tests {
         assert!(parse(r#"logs --source "Application Error" --id 1000"#).is_some());
     }
     #[test]
+    fn cursor_page_needs_a_fresh_grant() {
+        use std::fmt::Write;
+        let mut host = Host::new(Duration::from_secs(20), false);
+        let mut scope = Query::try_parse_from(["logs", "--messages"])
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .scope();
+        scope["page"] = json!(2);
+        let mut token = format!("{}.", "0".repeat(64));
+        for b in scope.to_string().bytes() {
+            write!(token, "{b:02x}").unwrap();
+        }
+        let request = || parse(&format!("logs --messages --cursor {token}")).unwrap();
+        assert_eq!(host.handle(request())["id"], 1);
+        assert_eq!(host.status()["log_request"]["scope"], scope);
+        assert!(host.decide_logs("denylogs 1"));
+        assert_eq!(host.handle(request())["id"], 2);
+        assert!(!host.decide_logs("SHARE 1"));
+        assert!(host.decide_logs("denylogs 2"));
+    }
+    #[test]
     fn expired_or_cancelled_requests_cannot_be_approved() {
         let mut host = Host::new(Duration::from_secs(20), false);
         let request = || parse("logs --messages").unwrap();

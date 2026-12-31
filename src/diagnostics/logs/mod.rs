@@ -2,6 +2,7 @@
 use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io;
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
@@ -25,6 +26,10 @@ pub enum Level {
 #[derive(Parser, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
+    /// Resume next_cursor without other filters. Repeat --messages for a text page.
+    #[arg(long,conflicts_with_all=["hours","from","to","around","minutes","channel","level","source","id","page","limit"])]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
     /// Last 1-720 hours (default 24)
     #[arg(long)]
     hours: Option<u16>,
@@ -60,6 +65,7 @@ pub struct Query {
 
 #[derive(Debug)]
 pub struct Window {
+    fingerprint: Option<String>,
     query: Query,
     start: OffsetDateTime,
     end: OffsetDateTime,
@@ -94,6 +100,29 @@ impl Query {
         matches!(self.level, Level::Info | Level::All)
     }
     pub fn resolve(self) -> io::Result<Window> {
+        if let Some(token) = &self.cursor {
+            if token.len() > 1200 || !token.is_ascii() {
+                return Err(invalid());
+            }
+            let (hash, hex) = token.split_once('.').ok_or_else(invalid)?;
+            if hash.len() != 64
+                || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+                || !hex.len().is_multiple_of(2)
+            {
+                return Err(invalid());
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid()))
+                .collect::<io::Result<Vec<_>>>()?;
+            let q: Query = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            if q.cursor.is_some() || q.from.is_none() || q.page < 2 || q.messages != self.messages {
+                return Err(invalid());
+            }
+            let mut window = q.resolve()?;
+            window.fingerprint = Some(hash.into());
+            return Ok(window);
+        }
         let now = OffsetDateTime::now_utc();
         let (start, end) = match (&self.from, &self.to, &self.around, self.hours, self.minutes) {
             (None, None, None, h, None) => {
@@ -141,6 +170,7 @@ impl Query {
             return Err(io::ErrorKind::Unsupported.into());
         }
         Ok(Window {
+            fingerprint: None,
             query: self,
             start,
             end,
@@ -158,6 +188,8 @@ fn valid_source(s: &str) -> bool {
 
 #[derive(Deserialize)]
 struct Row {
+    #[serde(default)]
+    record: String,
     time: String,
     source: String,
     id: u32,
@@ -197,10 +229,41 @@ impl Window {
         matched.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         let offset = usize::from((q.page - 1) * q.limit);
         let limit = usize::from(q.limit).min(500 - offset);
-        let more = matched.len() > offset + limit;
+        // Re-read the bounded index, never cache text or reuse the previous grant.
+        let mut scope = self.scope();
+        let fingerprint = |scope: &Value, end: usize| {
+            let mut hash = Sha256::new();
+            hash.update(scope.to_string());
+            for (_, r) in matched.iter().take(end + 1) {
+                hash.update(
+                    serde_json::to_vec(&(&r.record, &r.time, &r.source, r.id, r.level)).unwrap(),
+                );
+            }
+            format!("{:x}", hash.finalize())
+        };
+        let stale = self
+            .fingerprint
+            .as_ref()
+            .is_some_and(|expected| expected != &fingerprint(&scope, offset));
+        if stale {
+            issues.push("cursor_stale".into());
+        }
+        let more = !stale && matched.len() > offset + limit;
         let can_page = more && offset + limit < 500;
+        let next_cursor = can_page.then(|| {
+            use std::fmt::Write;
+            scope["page"] = json!(q.page + 1);
+            let mut token = format!("{}.", fingerprint(&scope, offset + limit));
+            for b in scope.to_string().bytes() {
+                write!(token, "{b:02x}").unwrap();
+            }
+            token
+        });
         if more && !can_page {
             issues.push("page_limit".into());
+        }
+        if stale {
+            matched.clear();
         }
         let mut events = vec![];
         for (at, row) in matched.into_iter().skip(offset).take(limit) {
@@ -232,8 +295,8 @@ impl Window {
             "system"
         };
         let coverage = json!({"source":source,"from":utc(self.start),"to":utc(self.end),"count":events.len(),
-            "truncated":issues.iter().any(|i|matches!(i.as_str(),"scan_limit"|"page_limit"|"events_partial"|"invalid_time")),"issues":issues});
-        json!({"query":self.scope(),"coverage":coverage,"events":events,"next_page":can_page.then_some(q.page+1),
+            "truncated":issues.iter().any(|i|matches!(i.as_str(),"cursor_stale"|"scan_limit"|"page_limit"|"events_partial"|"invalid_time")),"issues":issues});
+        json!({"query":self.scope(),"coverage":coverage,"events":events,"next_cursor":next_cursor,"next_page":can_page.then_some(q.page+1),
             "has_more":more,"truncated":!issues.is_empty(),"issues":issues})
     }
 
@@ -315,6 +378,7 @@ impl Window {
                     _ => 0,
                 };
                 Row {
+                    record: event.record,
                     time: event.time,
                     source: "kernel".into(),
                     id: 0,
@@ -383,6 +447,39 @@ mod tests {
         }
     }
     #[test]
+    fn cursor_pins_filters_and_detects_changed_records() {
+        let first =
+            query("logs --from 2026-12-01 --to 2026-12-01 --level INFO --limit 1 --messages")
+                .unwrap();
+        let rows = || {
+            vec![
+                row("01T04:00:00", 2),
+                row("01T03:00:00", 4),
+                row("01T03:00:00", 1),
+            ]
+        };
+        let page = first.page(rows(), vec![]);
+        let token = page["next_cursor"].as_str().unwrap();
+        let args = format!("logs --cursor {token}");
+        assert!(query(&args).is_err());
+        let args = format!("{args} --messages");
+        assert!(query(&format!("{args} --level error")).is_err());
+        assert!(query("logs --cursor invalid").is_err());
+        let next = query(&args).unwrap();
+        assert_eq!(next.scope()["page"], 2);
+        assert_eq!(next.scope()["level"], "info");
+        assert_eq!(next.page(rows(), vec![])["events"][0]["level"], 4);
+        let mut changed = rows();
+        changed.remove(0);
+        for _ in 0..2 {
+            let page = next.page(changed, vec![]);
+            assert_eq!(page["issues"][0], "cursor_stale");
+            assert_eq!(page["events"], json!([]));
+            changed = rows();
+            changed.push(row("01T05:00:00", 1));
+        }
+    }
+    #[test]
     fn last_partial_page_is_reachable() {
         let args = "logs --from 2026-12-01 --to 2026-12-01 --limit 7 --page";
         let rows = |n| (0..n).map(|_| row("01T00:00:00", 2)).collect();
@@ -419,6 +516,7 @@ mod tests {
     }
     fn row(time: &str, level: u8) -> Row {
         Row {
+            record: String::new(),
             time: format!("2026-12-{time}Z"),
             level,
             source: "kernel".into(),

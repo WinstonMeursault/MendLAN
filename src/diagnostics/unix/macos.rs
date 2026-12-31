@@ -48,6 +48,7 @@ fn parse(row: &Value) -> Option<Event> {
     let t = row["timestamp"].as_str()?.strip_suffix("+0000")?;
     let message = row["eventMessage"].as_str()?.chars().take(1024).collect();
     Some(Event {
+        record: format!("{}:{}", row["machTimestamp"], row["traceID"]),
         time: format!("{}Z", t.replace(' ', "T")),
         source: format!("kernel/{}", row["messageType"].as_str()?),
         id: 0,

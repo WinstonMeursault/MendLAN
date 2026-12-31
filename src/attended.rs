@@ -109,7 +109,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_cursor":true,"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
@@ -376,6 +376,7 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
     let mut available = Vec::<String>::new();
     let mut supports_logs = false;
     let mut supports_levels = false;
+    let mut supports_cursor = false;
     let input = input();
     eprintln!(
         "Session ready. Operator: diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
@@ -402,7 +403,9 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
                 );
                 request
             }
-            Request::Logs { .. } if !supports_logs => {
+            Request::Logs { ref query }
+                if !supports_logs || (query.cursor.is_some() && !supports_cursor) =>
+            {
                 println!(
                     "{}",
                     json!({"event":"rejected","reason":"unsupported","topic":"logs"})
@@ -440,6 +443,7 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
                 }
                 supports_logs = event["logs"] == true;
                 supports_levels = event["log_levels"] == true;
+                supports_cursor = event["log_cursor"] == true;
                 available = serde_json::from_value(event["inspect"].clone()).unwrap_or_default();
             }
             if event["event"] == "status" && event["review"]["pending"]["waiting_for"] == "operator"
