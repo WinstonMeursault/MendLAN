@@ -50,6 +50,10 @@ jobs:
         if: matrix.artifact == 'windows-x86_64'
         shell: powershell
         run: ./tests/log_coverage.ps1
+      - name: Check disk and battery associations with synthetic devices
+        if: matrix.artifact == 'windows-x86_64'
+        shell: powershell
+        run: ./tests/device_links.ps1
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release

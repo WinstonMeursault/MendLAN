@@ -180,7 +180,10 @@ pub(super) fn disk(_: &Probe, data: &mut Value) {
         .take(16)
         .collect();
     data["disks"] = json!(disks);
-    data["issues"] = json!(["smart_unsupported"]);
+    for (index, disk) in data["disks"].as_array_mut().unwrap().iter_mut().enumerate() {
+        disk["disk_id"] = json!(index + 1);
+    }
+    data["issues"] = json!(["smart_unsupported", "disk_links_unavailable"]);
 }
 
 pub(super) fn battery(_: &Probe) -> io::Result<Value> {
@@ -202,7 +205,7 @@ pub(super) fn battery(_: &Probe) -> io::Result<Value> {
                 .ok()
         };
         batteries.push(
-            json!({"charge_percent":n("capacity"),"cycles":n("cycle_count"),
+            json!({"battery_id":batteries.len()+1,"charge_percent":n("capacity"),"cycles":n("cycle_count"),
             "design_uwh":n("energy_full_design"),"full_uwh":n("energy_full"),
             "design_uah":n("charge_full_design"),"full_uah":n("charge_full")}),
         );

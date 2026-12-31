@@ -202,6 +202,14 @@ pub(super) fn battery(p: &Probe) -> io::Result<Value> {
         "/usr/sbin/ioreg",
         &["-r", "-c", "AppleSmartBattery", "-w", "0"],
     )?;
+    if rows
+        .lines()
+        .filter(|line| line.contains("<class AppleSmartBattery,"))
+        .count()
+        > 1
+    {
+        return Ok(json!({"issue":"battery_links_partial"}));
+    }
     let number = |key: &str| {
         rows.split(&format!("\"{key}\"")).skip(1).find_map(|s| {
             s.trim_start()
@@ -219,7 +227,7 @@ pub(super) fn battery(p: &Probe) -> io::Result<Value> {
         return Ok(Value::Null);
     }
     Ok(
-        json!({"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
+        json!({"battery_id":1,"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
     )
 }
 

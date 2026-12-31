@@ -109,7 +109,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_cursor":true,"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_cursor":true,"device_links":cfg!(windows),"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
