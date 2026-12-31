@@ -165,6 +165,10 @@ impl Report {
         })
     }
 
+    pub(crate) fn redacted(&self) -> io::Result<serde_json::Value> {
+        Ok(serde_json::to_value(self.summary()?)?)
+    }
+
     pub fn emit(&self, format: Option<Format>) -> io::Result<()> {
         match format {
             None => println!("{}", self.json()),
