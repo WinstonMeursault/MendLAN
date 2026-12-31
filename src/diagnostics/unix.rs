@@ -1,3 +1,4 @@
+use super::logs::Level;
 use super::{Driver, Event, Report, System, capture};
 use serde_json::Value;
 use std::{io, process::Command, time::Instant};
@@ -33,6 +34,7 @@ fn utc(t: OffsetDateTime) -> String {
 pub(super) fn kernel(
     start: OffsetDateTime,
     end: OffsetDateTime,
+    level: Level,
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
     issues: &mut Vec<String>,
@@ -41,7 +43,7 @@ pub(super) fn kernel(
         deadline,
         cancelled,
     };
-    platform::events(&probe, start, end, issues, 501)
+    platform::events(&probe, start, end, issues, 501, level)
 }
 
 pub(super) fn collect(
@@ -57,17 +59,26 @@ pub(super) fn collect(
     };
     let mut issues = vec![];
     let system = platform::system(&p)?;
-    let drivers = platform::drivers(&p).unwrap_or_default();
+    let mut drivers = platform::drivers(&p).unwrap_or_default();
+    if drivers.len() > 512 {
+        drivers.truncate(512);
+        issues.push("drivers_limit".into());
+    }
     if drivers.is_empty() {
         issues.push("drivers_unavailable".into());
     }
     if system.gpu.is_empty() {
         issues.push("gpu_unavailable".into());
     }
-    let events = platform::events(&p, start, end, &mut issues, 100).unwrap_or_else(|_| {
-        issues.push("events_unavailable".into());
-        vec![]
-    });
+    let mut events = platform::events(&p, start, end, &mut issues, 101, Level::Warning)
+        .unwrap_or_else(|_| {
+            issues.push("events_unavailable".into());
+            vec![]
+        });
+    if events.len() > 100 {
+        events.remove(0);
+        issues.push("events_limit".into());
+    }
     if cancelled() {
         return Err(io::Error::other("collection cancelled"));
     }
@@ -107,7 +118,8 @@ pub(super) fn inspect(
             data
         }
         Topic::Drivers => {
-            let drivers = platform::drivers(&p)?;
+            let mut drivers = platform::drivers(&p)?;
+            drivers.truncate(512);
             let mut versions = Vec::new();
             for d in &drivers {
                 let Some(v) = d.version.as_deref().and_then(version) else {

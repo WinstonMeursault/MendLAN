@@ -55,6 +55,7 @@ with ExitStack() as cleanup:
     page.click("#stop")
     send("YES")
     assert client.wait(timeout=5) != 0 and not record.exists()
+    page.wait_for_selector("text=已拒绝连接")
     client = connect()
     send("YES")
     page.click("#pair")
@@ -63,7 +64,7 @@ with ExitStack() as cleanup:
     page.wait_for_selector("text=已完成")
     send("logs --messages --limit 1")
     page.click("#logReject")
-    page.wait_for_selector("text=失败")
+    page.wait_for_selector("text=未获授权")
     page.click("#review")
     page.wait_for_selector("text=撤销审批并停止命令")
     send("exec echo browser-test")
@@ -77,10 +78,25 @@ with ExitStack() as cleanup:
     page.wait_for_selector("text=开启逐条审批")
     page.set_viewport_size({"width": 390, "height": 820})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    first_record = record
+    for mode, outcome in [("close", "维修端已结束协助"), ("kill", "协助连接中断"), ("owner", "你已结束协助")]:
+        if mode == "close":
+            send("close")
+        elif mode == "kill":
+            client.kill()
+        else:
+            page.click("#stop")
+        client.wait(timeout=9)
+        page.wait_for_selector("text=" + outcome)
+        record = Path(tmp) / (mode + ".jsonl")
+        client = connect()
+        send("YES")
+        page.click("#pair")
+        page.wait_for_selector("#pause")
     page.close()
     assert host.wait(timeout=6) == 0
     client.wait(timeout=9)
     assert not errors
-    rows = [json.loads(row) for row in record.read_bytes().splitlines()]
+    rows = [json.loads(row) for row in first_record.read_bytes().splitlines()]
     assert [r["kind"] for r in rows] == ["system"]
     print("Browser refusal, pairing, diagnostics, both denials, pause, narrow layout and close passed")

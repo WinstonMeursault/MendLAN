@@ -40,7 +40,7 @@ pub(super) fn drivers(p: &Probe) -> io::Result<Vec<Driver>> {
                 version: Some(version.into()),
             })
         })
-        .take(512)
+        .take(513)
         .collect())
 }
 
@@ -90,6 +90,7 @@ pub(super) fn events(
     end: OffsetDateTime,
     issues: &mut Vec<String>,
     limit: usize,
+    level: Level,
 ) -> io::Result<Vec<Event>> {
     // Search newest first so busy machines do not scan days of Unified Log to fill 100 slots.
     let mut until = end;
@@ -113,7 +114,11 @@ pub(super) fn events(
                     until.unix_timestamp() + i64::from(until.nanosecond() != 0)
                 ),
                 "--predicate",
-                r#"process == "kernel" AND (messageType == error OR messageType == fault)"#,
+                if level == Level::Critical {
+                    r#"process == "kernel" AND messageType == fault"#
+                } else {
+                    r#"process == "kernel" AND (messageType == error OR messageType == fault)"#
+                },
             ]),
             p.deadline,
             p.cancelled,

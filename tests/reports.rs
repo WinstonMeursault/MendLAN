@@ -123,3 +123,22 @@ fn hardware_versions_and_timeline_without_personal_labels() {
         assert!(text.contains("RTX 4060") && !text.contains("private"));
     }
 }
+
+#[test]
+fn collection_and_timeline_limits_are_independent() {
+    let mut data = fixture();
+    data["events"] = json!(vec![data["events"][0].clone(); 65]);
+    data["issues"] = json!([]);
+    let read = |d: &Value| serde_json::from_slice::<Value>(&report(d, "summary").stdout).unwrap();
+    let s = read(&data);
+    assert_eq!(s["coverage"]["source"], "system");
+    assert_eq!(s["coverage"]["count"], 65);
+    assert_eq!(s["coverage"]["truncated"], false);
+    assert_eq!(s["timeline_truncated"], true);
+    data["events"] = json!([]);
+    data["issues"] = json!(["events_access_denied", "drivers_limit", "private"]);
+    let s = read(&data);
+    assert_eq!(s["timeline_truncated"], false);
+    assert_eq!(s["coverage"]["truncated"], true);
+    assert!(!s.to_string().contains("private"));
+}

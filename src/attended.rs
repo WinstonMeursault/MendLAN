@@ -55,10 +55,8 @@ fn pair(
     client: bool,
     approve: impl FnOnce(&str) -> bool,
 ) -> io::Result<Session> {
-    let control = socket.try_clone()?;
     let session = Session::pair_for(socket, client, Purpose::Attended, approve)?;
-    control.set_read_timeout(Some(SILENCE))?;
-    control.set_write_timeout(Some(SILENCE))?;
+    session.set_timeout(SILENCE)?;
     Ok(session)
 }
 
@@ -153,36 +151,80 @@ impl Host {
         input: Receiver<String>,
         mut observe: impl FnMut(&Self),
     ) -> io::Result<()> {
+        // Keep the one-request/one-response wire format. A blocked socket must
+        // never own the local controls or the task cancellation flags.
+        let interrupt = session.interrupt_handle()?;
+        let (send_request, requests) = mpsc::sync_channel(1);
+        let (replies, read_reply) = mpsc::sync_channel::<Option<Vec<u8>>>(1);
+        let network = thread::spawn(move || -> io::Result<()> {
+            loop {
+                let frame = session.receive()?;
+                let request: Request = serde_json::from_slice(&frame)
+                    .map_err(|_| io::Error::other("invalid session request"))?;
+                if send_request.send(request).is_err() {
+                    return Ok(());
+                }
+                match read_reply.recv() {
+                    Ok(Some(data)) => session.send(&data)?,
+                    Ok(None) => return session.send(br#"[{"event":"closed"}]"#),
+                    Err(_) => return Ok(()),
+                }
+            }
+        });
+
         let mut changed = true;
-        loop {
-            let frame = session.receive()?;
-            let request: Request = serde_json::from_slice(&frame)
-                .map_err(|_| io::Error::other("invalid session request"))?;
+        let mut last = Instant::now();
+        let mut closing = None;
+        let mut events = Vec::new();
+        let sent_close = loop {
+            let request = match requests.recv_timeout(Duration::from_millis(50)) {
+                Ok(req) => Some(req),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+            };
             changed |= self.review.expire();
             changed |= self.expire_logs();
-            let mut closing = matches!(request, Request::Close) || Instant::now() >= self.expires;
+            let mut end = matches!(request, Some(Request::Close)) || Instant::now() >= self.expires;
             for _ in 0..8 {
                 match input.try_recv() {
                     Ok(line) => {
                         changed = true;
                         if !self.owner(&line) {
-                            closing = true;
+                            end = true;
                             break;
                         }
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        closing = true;
+                        end = true;
                         break;
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
             }
-            if closing {
-                drop(std::mem::take(&mut self.tasks));
-                session.send(br#"[{"event":"closed"}]"#)?;
-                return Ok(());
+            if end && closing.is_none() {
+                self.grant = None;
+                self.review.revoke();
+                self.tasks.cancel_all();
+                closing = Some(Instant::now());
             }
-            let mut events = Vec::new();
+            if let Some(at) = closing {
+                if request.is_some() {
+                    break replies.send(None).is_ok();
+                }
+                if at.elapsed() >= Duration::from_millis(500) {
+                    break false;
+                }
+                continue;
+            }
+            if last.elapsed() >= SILENCE {
+                break false;
+            }
+            let Some(request) = request else {
+                self.tasks.drain_cancelled(&mut events);
+                observe(self);
+                continue;
+            };
+            last = Instant::now();
             self.tasks.drain(&mut events);
             let status_requested = matches!(request, Request::Status);
             if !matches!(request, Request::Status | Request::Poll) {
@@ -197,8 +239,26 @@ impl Host {
                 events.push(self.status());
                 changed = false;
             }
-            session.send(&serde_json::to_vec(&events)?)?;
+            if replies.send(Some(serde_json::to_vec(&events)?)).is_err() {
+                break false;
+            }
+            events.clear();
+        };
+        self.tasks.cancel_all();
+        drop(replies);
+        if !sent_close {
+            interrupt();
         }
+        let result = network
+            .join()
+            .map_err(|_| io::Error::other("session thread failed"))?;
+        if closing.is_some() && !sent_close {
+            return Ok(());
+        }
+        if closing.is_none() && last.elapsed() >= SILENCE {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        result
     }
 }
 
@@ -461,6 +521,56 @@ mod tests {
             assert_eq!(client.receive().unwrap(), br#"[{"event":"closed"}]"#);
             worker.join().unwrap().unwrap();
             assert!(client.receive().is_err());
+        }
+    }
+    #[test]
+    fn revoke_while_peer_is_silent_or_sending_a_partial_frame() {
+        use std::net::TcpListener;
+        for (action, partial) in [("pause", false), ("cancel 1", false), ("readonly", true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (owner_tx, owner_rx) = mpsc::channel();
+            let (stopped, done) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let socket = listener.accept().unwrap().0;
+                let session = pair(socket, false, |_| true).unwrap();
+                let mut host = Host::new(Duration::from_secs(30), false);
+                host.owner("review");
+                host.tasks.start("command", host.expires, move |cancel| {
+                    while !cancel() {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    stopped.send(()).unwrap();
+                    Ok(json!("must not be delivered"))
+                });
+                host.serve(session, owner_rx, |_| {})
+            });
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let mut peer = pair(stream.try_clone().unwrap(), true, |_| true).unwrap();
+            peer.send(br#"{"action":"status"}"#).unwrap();
+            peer.receive().unwrap();
+            if partial {
+                stream.write_all(&[0]).unwrap();
+            }
+            owner_tx.send(action.to_string()).unwrap();
+            done.recv_timeout(Duration::from_secs(1))
+                .expect("revocation must not wait for another frame");
+            if !partial {
+                thread::sleep(Duration::from_millis(150));
+                peer.send(br#"{"action":"status"}"#).unwrap();
+                let reply: Value = serde_json::from_slice(&peer.receive().unwrap()).unwrap();
+                assert_eq!(reply[0]["event"], "cancelled");
+                assert!(reply[0]["result"].is_null());
+                assert_eq!(reply[1]["paused"], action == "pause");
+                assert_eq!(reply[1]["review"]["enabled"], action != "pause");
+            }
+            let closing = Instant::now();
+            owner_tx.send("close".to_string()).unwrap();
+            worker.join().unwrap().unwrap();
+            assert!(
+                closing.elapsed() < Duration::from_secs(2),
+                "socket blocked local shutdown"
+            );
         }
     }
 }

@@ -36,9 +36,9 @@ pub fn load(path: &Path) -> io::Result<Report> {
     }
     let mut data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     // The derived restart marker is not evidence. Recompute from the original rows.
-    data.as_object_mut()
-        .ok_or_else(invalid)?
-        .remove("restart_evidence");
+    let fields = data.as_object_mut().ok_or_else(invalid)?;
+    fields.remove("restart_evidence");
+    fields.remove("coverage");
     serde_json::from_value(data).map_err(|_| invalid())
 }
 
@@ -91,6 +91,8 @@ struct Occurrence {
 
 #[derive(Serialize)]
 struct Summary<'a> {
+    coverage: serde_json::Value,
+    timeline_truncated: bool,
     hardware: Hardware<'a>,
     timeline: Vec<Occurrence>,
     platform: &'static str,
@@ -103,6 +105,47 @@ struct Summary<'a> {
 }
 
 impl Report {
+    pub(super) fn coverage(&self) -> serde_json::Value {
+        let os = self
+            .system
+            .as_ref()
+            .map(|s| s.os.as_str())
+            .unwrap_or_default();
+        let source = if os.contains("Windows") {
+            "system"
+        } else if os.starts_with("macOS ")
+            || os.contains("Linux")
+            || os.starts_with("Ubuntu ")
+            || self.events.iter().any(|e| e.source.starts_with("kernel/"))
+        {
+            "kernel"
+        } else {
+            "unknown"
+        };
+        let mut reasons = Vec::new();
+        let mut truncated = false;
+        for issue in &self.issues {
+            match issue.as_str() {
+                "events_limit"
+                | "restart_candidates_limit"
+                | "before_limit"
+                | "after_limit"
+                | "drivers_limit"
+                | "events_partial"
+                | "collection_timed_out" => truncated = true,
+                "events_unavailable"
+                | "events_access_denied"
+                | "no_visible_kernel_events"
+                | "drivers_unavailable"
+                | "restart_unavailable"
+                | "message_unavailable" => (),
+                _ => continue,
+            }
+            reasons.push(issue);
+        }
+        serde_json::json!({"source":source,"from":self.start,"to":self.end,"count":self.events.len(),"driver_count":self.drivers.len(),"truncated":truncated,"issues":reasons})
+    }
+
     fn summary(&self) -> io::Result<Summary<'_>> {
         let start = timestamp(&self.start)?;
         let end = timestamp(&self.end)?;
@@ -117,6 +160,13 @@ impl Report {
                 "gpu_unavailable" => "显卡信息不可用",
                 "events_access_denied" => "无权读取事件",
                 "events_unavailable" => "事件不可用",
+                "events_limit" => "系统事件仅取最近 100 条，另计重启上下文",
+                "drivers_limit" => "驱动仅取前 512 项",
+                "restart_candidates_limit" => "重启候选仅取最近 64 条",
+                "before_limit" => "重启前仅取最近 50 条事件",
+                "after_limit" => "重启后仅取最早 50 条事件",
+                "restart_unavailable" => "重启标记不可用",
+                "message_unavailable" => "部分事件正文不可用",
                 "events_partial" => "仅获取部分事件",
                 "collection_timed_out" => "采集超时",
                 "no_visible_kernel_events" => "当前账户未看到内核事件",
@@ -154,7 +204,8 @@ impl Report {
             }
         }
         timeline.sort_unstable();
-        if timeline.len() > 64 {
+        let timeline_truncated = timeline.len() > 64;
+        if timeline_truncated {
             timeline.drain(..timeline.len() - 64);
             issues.push("时间线仅展示最近 64 条已识别事件");
         }
@@ -183,6 +234,8 @@ impl Report {
             });
         }
         Ok(Summary {
+            coverage: self.coverage(),
+            timeline_truncated,
             hardware: Hardware::new(self.system.as_ref(), &self.drivers),
             timeline,
             platform,
@@ -215,6 +268,15 @@ impl Summary<'_> {
         println!(
             "采集时段为 {} 至 {}（UTC）。共取得 {} 条驱动记录、{} 条事件。\n",
             self.start_utc, self.end_utc, self.driver_count, self.event_count
+        );
+        println!(
+            "事件来源 {}，采集截断 {}。\n",
+            self.coverage["source"].as_str().unwrap_or("unknown"),
+            if self.coverage["truncated"] == true {
+                "是"
+            } else {
+                "未报告"
+            }
         );
         let hw = &self.hardware;
         if let Some(build) = hw.build {

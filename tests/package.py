@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from scripts.package import identify, package_skill
+from scripts.package import identify, package_program, package_skill
 
 
 class ArchitectureTests(unittest.TestCase):
@@ -28,6 +28,20 @@ class ArchitectureTests(unittest.TestCase):
         for data in [b"", b"\xca\xfe\xba\xbe", bytes(64)]:
             with self.assertRaises(ValueError):
                 identify(data)
+
+
+class ProgramTests(unittest.TestCase):
+    def test_public_docs_in_portable_package(self):
+        docs = {"README.md", "docs/README.zh-CN.md", "docs/API.md", "docs/API.zh-CN.md"}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "portable.zip"
+            package_program(path, "mendlan", b"sample")
+            with ZipFile(path) as archive:
+                self.assertEqual(set(archive.namelist()), docs | {"mendlan", "LICENSE"})
+                self.assertEqual(archive.read("mendlan"), b"sample")
+                self.assertTrue(archive.getinfo("mendlan").external_attr >> 16 & 0o111)
+                for name in docs:
+                    self.assertEqual(archive.read(name), Path(name).read_bytes())
 
 
 class SkillTests(unittest.TestCase):

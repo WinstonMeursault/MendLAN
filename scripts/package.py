@@ -7,6 +7,8 @@ import subprocess
 import sys
 import zipfile
 
+PUBLIC_DOCS = ("README.md", "docs/README.zh-CN.md", "docs/API.md", "docs/API.zh-CN.md")
+
 TARGETS = (
     "windows-x86", "windows-x86_64", "windows-arm64",
     "macos-x86_64", "macos-arm64", "linux-x86_64", "linux-arm64",
@@ -37,6 +39,17 @@ def package_skill(output):
         archive.write("LICENSE", "mendlan/LICENSE")
 
 
+def package_program(output, name, data):
+    with zipfile.ZipFile(output, "x", zipfile.ZIP_DEFLATED) as archive:
+        entry = zipfile.ZipInfo(name)
+        entry.create_system = 3
+        entry.external_attr = 0o100755 << 16
+        archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+        archive.write("LICENSE")
+        for doc in PUBLIC_DOCS:
+            archive.write(doc)
+
+
 def package(artifacts, out):
     metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
     version = json.loads(metadata)["packages"][0]["version"]
@@ -52,13 +65,7 @@ def package(artifacts, out):
 
     out.mkdir(parents=True, exist_ok=False)
     for target, name, data in binaries:
-        with zipfile.ZipFile(out / f"MendLAN-{tag}-{target}.zip", "x", zipfile.ZIP_DEFLATED) as archive:
-            entry = zipfile.ZipInfo(name)
-            entry.create_system = 3
-            entry.external_attr = 0o100755 << 16
-            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
-            archive.write("LICENSE")
-            archive.write("README.md")
+        package_program(out / f"MendLAN-{tag}-{target}.zip", name, data)
     package_skill(out / f"MendLAN-{tag}-codex-skill.zip")
     subprocess.run(["git", "archive", "--format=zip", f"--prefix=MendLAN-{version}/",
                     "-o", out / f"MendLAN-{tag}-source.zip", tag], check=True)

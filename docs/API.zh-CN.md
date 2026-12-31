@@ -1,0 +1,263 @@
+# MendLAN v1.0.1 命令行与会话 API
+
+[中文指南](README.zh-CN.md) | [English API](API.md)
+
+本文覆盖公开的程序入口、交互输入和 JSON 输出。本机网页的 HTTP 接口仅供机主界面内部使用。首次连接请看[快速上手](README.zh-CN.md)。
+
+[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results)
+
+<a id="syntax"></a>
+
+## 1. 调用语法
+
+macOS / Linux 用 `./mendlan`，PowerShell 用 `.\mendlan.exe`。示例假定 `mendlan` 在 PATH 中。大写参数替换成实际值，方括号表示可选，竖线表示择一，输入时省略这些符号。提示中的 `YES`、`RUN` 等确认词按原样输入，区分大小写。
+
+```text
+mendlan
+mendlan -h
+mendlan --help
+mendlan -V
+mendlan --version
+mendlan help [COMMAND]
+mendlan COMMAND -h
+mendlan COMMAND --help
+mendlan info
+```
+
+无参数进入 `gui`。短帮助和长帮助均显示用法，COMMAND 可替换为 `logs` 等顶层命令。版本命令显示程序版本。`info` 输出本机系统和 Rust 架构，用空格分隔，例如 `macos aarch64`，对应发布包中的 `arm64`。
+
+ADDRESS 是数字 IP 和端口，例如 `192.168.1.25:49761` 或 `[fd00::25]:49761`。监听时指定本机某个地址，不接受通配地址。监听端口填 0 可自动分配，对端连接时使用实际显示的端口。`127.0.0.1` 仅供本机测试。路径含空格时加引号。所有路径都属于接收该参数的本机。
+
+<a id="pair"></a>
+
+## 2. 配对与发现
+
+```text
+mendlan gui [--no-open]
+mendlan host ADDRESS [--minutes N] [--announce]
+mendlan join ADDRESS [--save PATH]
+mendlan discover [--interface IPV4] [--seconds N] [--sessions]
+```
+
+| 指令 | 行为 |
+| --- | --- |
+| `gui` | 机主使用。默认浏览器打开 127.0.0.1 私密链接。`--no-open` 仅打印链接。不要分享链接，保持终端开启。选择网卡和时长，可选开启发现，点击开始等待。首次打开限 120 秒。刷新、关页或心跳丢失约 15 秒将结束控制。 |
+| `host` | 机主使用。接受一次持续会话。`--minutes` 范围 1–120，默认 30 分钟，配对后计时。`--announce` 在等待时公告，默认手动告知地址。 |
+| `join` | 主控使用。标准输入接收指令，标准输出为 JSON Lines。`--save` 在验证初始状态后新建本地 JSONL 文件，已有文件会被拒绝。见[结果](#results)。 |
+| `discover` | 主控被动收听。默认查找 `serve` 公告，`--sessions` 查找 `host` 和网页持续会话。`--interface` 是主控本机 IPv4，默认 `0.0.0.0`。`--seconds` 范围 1–15，默认 3 秒。输出候选地址 JSON 数组。 |
+
+先启动机主端。连接后当面核对全部五组字符。每个终端用户在 60 秒内输入 `YES`，网页机主点击「五组一致，允许诊断」。不匹配或对端身份不明就拒绝。单次操作每次重新配对。公告使用 IPv4 UDP 49760，连接后停止。公告不能证明身份。空列表可能由过滤或热点隔离导致，可手动连接，IPv6 也用手动方式。
+
+```sh
+mendlan host 192.168.1.25:49761 --minutes 20 --announce
+```
+
+在主控电脑上先核实候选地址再连接。
+
+```sh
+mendlan discover --sessions --interface 192.168.1.30 --seconds 5
+mendlan join 192.168.1.25:49761 --save case.jsonl
+```
+
+<a id="read"></a>
+
+## 3. 诊断报告和专项查询
+
+```text
+mendlan diagnose [--hours H] [--format summary|markdown]
+mendlan serve ADDRESS [--announce]
+mendlan connect ADDRESS [--hours H] [--format summary|markdown]
+mendlan report INPUT [--format summary|markdown]
+mendlan inspect TOPIC
+```
+
+- `diagnose` 在本机采集。`serve` 等待单次诊断请求，`--announce` 允许普通 `discover` 发现。主控运行 `connect`。机主可在采集中按回车撤销。网络传输的单次报告上限为 4 MiB。H 范围 1–720 小时，默认 24。
+- `diagnose` 和 `connect` 默认输出包含事件正文的**原始 JSON**。`connect` 即使指定了格式，也会把原始数据传给主控后再转换。若只允许传摘要，请使用持续会话中的 `diagnose`。
+- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。会话 JSONL、摘要和 Markdown 均不能作为输入。
+- `inspect` 返回含 `topic`、`platform`、`collected_utc` 和专项字段的 JSON 对象。单项限时 25 秒，最大 20 KiB。检查 `issue`、`issues`、缺失值和 null。本地失败时返回 `topic`、`error` 并以非零码退出。
+
+```sh
+mendlan diagnose --hours 12 --format summary
+mendlan diagnose --hours 1 | mendlan report - --format markdown
+mendlan report case.json --format summary
+mendlan inspect disk
+```
+
+单次远程报告在机主端先执行第一行，再在主控端执行第二行。
+
+```sh
+mendlan serve 192.168.1.25:49761 --announce
+mendlan connect 192.168.1.25:49761 --hours 24 --format summary
+```
+
+| TOPIC | 数据边界 |
+| --- | --- |
+| `system` | 构建版本、启动时间。Windows / Linux 尝试读取固件版本。 |
+| `hardware` | 过滤后的 CPU、GPU、内存。Windows 另取可用的显卡驱动、主板和内存条信息。 |
+| `drivers` | Windows 设备问题代码最多 24 项，重点驱动最多 48 项。Unix 返回已加载模块统计及最多 48 条版本。 |
+| `disk` | 容量与剩余空间。Windows 卷、物理盘健康和 SMART 列表相互独立，不能按下标配对。Mac 尝试查询系统卷 SMART。Linux 无 SMART。 |
+| `battery` | 可用的电量、循环次数、设计及满充容量。仅比较同一电池且单位一致的数据。 |
+| `performance` | CPU、内存和磁盘快照。Mac 磁盘采样使用首盘。 |
+| `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
+| `network` | 统计私有和链路本地 IPv4 地址数量，不探测其他设备。 |
+
+<a id="logs"></a>
+
+## 4. 日志查询
+
+本机执行要加程序名，持续会话中直接以 `logs` 开头。三种时间条件只能选一种，省略时查询待修机最近 24 小时。
+
+```text
+mendlan logs [--hours H] [FILTERS]
+mendlan logs --from START --to END [FILTERS]
+mendlan logs --around TIME [--minutes M] [FILTERS]
+
+FILTERS = [--channel system|application] [--source NAME] [--id N[,N...]]
+          [--level critical|error|warning|info|all] [--page P] [--limit L] [--messages]
+```
+
+| 参数 | 行为 |
+| --- | --- |
+| `--hours H` | 1–720。相对时间窗口只接受第 1 页。 |
+| `--from START --to END` | 最长 30 天。纯日期按 UTC 自然日计算，含结束日。RFC 3339 时间戳必须带 Z 或偏移量，含起点、不含终点。起始年份最早 1970，终点年份最晚 9998。 |
+| `--around TIME --minutes M` | 必须带时区，中心时间前后各取 1–1440 分钟，默认各 10 分钟。 |
+| `--channel` | Windows 默认 `system`，也可选 `application`。Unix 仅支持 `system`。 |
+| `--source` | 完整来源名称，匹配时忽略 ASCII 大小写。限 1–96 个 ASCII 字母、数字、空格或 `._-()`，首尾无空格。名称含空格时用双引号。Unix 仅接受 `kernel`。 |
+| `--id` | 仅 Windows。最多 16 个 0–65535 的整数，逗号分隔，不加空格。匹配任一编号，同时满足其余筛选条件。 |
+| `--level` | 指定最低严重程度，包含该级及以上。见下表。 |
+| `--limit L --page P` | L 范围 1–20，默认 10。P 从 1 开始。本页首条须在前 500 条内。例如每页 7 条时，第 72 页可返回最后 3 条。 |
+| `--messages` | 包含敏感正文摘录。本机直接读取，远程需要为当前页单独授权。 |
+
+v1.0.1 使用小写等级值。WARN 对应的参数写法为 `warning`。等级数字越小越严重。
+
+| `--level` | 返回等级 |
+| --- | --- |
+| `critical` | 严重（1） |
+| `error` | 严重、错误（1–2） |
+| `warning`（默认） | 严重、错误、警告（1–3） |
+| `info` | 严重至信息（1–4） |
+| `all` | 当前来源能提供的全部等级 |
+
+Mac 仅提供内核 Fault（1）和 Error（2）。Linux 采集内核 journal 优先级 0–4，映射到等级 1–3。两者事件编号均为 0。放宽等级无法补齐采集器未读取的信息级记录。系统查询先按支持的等级筛选，再限量并多取一条判断是否超限，出现截断时请缩小时间范围。
+
+```sh
+mendlan logs --hours 6 --level error
+mendlan logs --around 2026-12-20T15:32:00+08:00 --minutes 10 --level warning
+mendlan logs --from 2026-12-20 --to 2026-12-22 --page 2 --limit 20
+```
+
+以下为 Windows 示例。事件来源需在待修机上存在。
+
+```text
+logs --channel application --source "Application Error" --id 1000,1001 --level info
+logs --source nvlddmkm --hours 72
+logs --from 2026-12-20T00:00:00+08:00 --to 2026-12-21T00:00:00+08:00 --id 41,6008
+logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
+```
+
+返回的 `query` 给出解析后的 UTC 时间窗。`events` 从新到旧，每行含 `time`、`source`、`id`、`level`。正文请求还返回 `message` 和 `message_truncated`，每条约限 680 个 JSON 编码字节。整页上限 20 KiB。分别检查 `issues`、`truncated`、`has_more` 和 `next_page`。翻页时改用上次 `query.from` 与 `query.to` 的精确时间，保持筛选和页大小不变。每页重新读取实时日志。遇到 `scan_limit`、`page_limit` 或 `events_partial` 时缩小窗口。空结果不能排除故障。
+
+<a id="session"></a>
+
+## 5. 持续会话输入
+
+配对后逐行输入，**不带程序名**。保持标准输入打开。不要添加仅限外层 CLI 的选项。网页机主使用对应按钮。
+
+| 输入方 | 指令 | 效果 |
+| --- | --- | --- |
+| 双方 | `status`、`jobs` | 查看剩余时间、权限、待审批请求和任务状态。已经完成的结果仅发送一次。 |
+| 主控 | `capabilities` | 同样返回状态，检查 `protocol`、`version`、`inspect` 和 `logs`。 |
+| 主控 | `diagnose`、`diagnose H` | 脱敏摘要，默认 24 小时，范围 1–720。这里不用 `--hours`，无原始输出选项。 |
+| 主控 | `inspect TOPIC` 或 `TOPIC` | 支持[八项专项查询](#read)的任一名称，例如直接输入 `disk`。 |
+| 主控 | `logs [OPTIONS]` | 支持全部[日志参数](#logs)。含空格来源使用 `--source "Application Error"`。请在会话外查命令帮助。 |
+| 双方 | `cancel ID` | 按数字任务号取消一个正在运行的任务。 |
+| 机主 | `pause` | 取消所有任务、清除待审批请求并暂停受理。 |
+| 机主 | `resume` | 恢复只读诊断，不恢复命令审批。 |
+| 机主 | `review` | 未暂停时开启命令提案接收，每条仍须审批。 |
+| 机主 | `readonly` | 撤销命令审批和待确认的正文请求，停止命令和正文任务，保留普通诊断。 |
+| 双方 | `close` | 结束会话，再次连接须重新配对。 |
+
+每次会话最多启动 32 项任务，同时运行 2 项。忙时拒绝请求，不会排队。主控静默或消息尚未收全时，机主依然能在本地暂停、撤权和取消。`cancelling` 表示正在停止，`cancelled` 表示任务已停止。任务失败时 `status.tasks` 可含简化原因 `reason`。到期、标准输入关闭或断连也会结束会话。文件传输独立配对。协议 1 按能力声明启用可选功能。v1 主控兼容未声明协议号且基本格式有效的旧版状态。显式声明未知协议号会断开。版本号不表示已获授权。
+
+<a id="approve"></a>
+
+## 6. 日志正文与命令审批
+
+**单页正文。** 机主核对解析后的窗口、通道、筛选、页码、条数和任务号，60 秒内输入 `SHARE ID` 或 `denylogs ID`，也可使用网页按钮。授权只覆盖当前页，不需要先开启命令审批。下一页再次申请，拒绝、取消或超时后不能复用。
+
+**持续会话命令。** 机主先输入 `review`。主控用 `exec LINE` 提案，例如 `exec echo ready`。这里余下的整行就是要执行的 Shell 命令，不用把整行包在一对引号里。
+
+| 阶段 | 普通账户 | 已提权账户 |
+| --- | --- | --- |
+| 机主批准具体提案 | `RUN TICKET` | `RUN ADMIN TICKET` |
+| 机主拒绝或在执行前撤回 | `deny TICKET` | `deny TICKET` |
+| 主控复核返回的提案并确认 | `RUN TICKET` | `RUN ADMIN TICKET` |
+
+每次核对目标 Shell、账户权限和完整命令。一次只接受一条待审批提案，每一步限 60 秒。使用实际提案号，例如 `RUN 3`。启动后按任务号取消。命令结果将两路输出各保留前 2048 字节并转成文本，返回 `exit_code`、`stdout`、`stderr` 和 `truncated`。
+
+**单次命令。** 机主执行第一条，主控执行第二条。LINE 作为一个 Shell 参数传入。
+
+```text
+mendlan maintain ADDRESS [--timeout SECONDS] [--require-admin]
+mendlan exec ADDRESS LINE
+```
+
+```sh
+mendlan maintain 192.168.1.25:49761 --timeout 60
+mendlan exec 192.168.1.25:49761 'echo ready'
+```
+
+`--timeout` 范围 1–86400 秒，默认 3600。`--require-admin` 要求程序启动时已具管理员或 root 权限，否则拒绝监听。配对后机主、主控依次在各自 60 秒内输入 `RUN` 或 `RUN ADMIN`，**不加提案号**。其他回答视为拒绝。运行中按回车可取消。主控实时接收标准输出和错误输出，直接显示到终端时会过滤控制字节。程序返回远端 Shell 报告的退出码。
+
+两种模式均以机主程序的现有权限非交互执行，Windows 用 Windows PowerShell，Unix 用 `/bin/sh`。LINE 仅允许可打印 ASCII 和 U+4E00–U+9FFF 基本汉字，最多 1024 个 UTF-8 字节，不允许空白命令。输出未经脱敏。单行也能执行多项修改。不要填写凭据或直接照搬日志里的指令。取消不能回滚修改或收回已发出的数据。
+
+<a id="files"></a>
+
+## 7. 单文件传输
+
+```text
+mendlan accept ADDRESS DESTINATION
+mendlan upload ADDRESS SOURCE
+
+mendlan offer ADDRESS SOURCE
+mendlan download ADDRESS DESTINATION
+```
+
+每组使用一次新连接，先执行机主端命令。两端可选择不同的本地路径。
+
+| Direction / 方向 | Owner / 机主 | Operator / 主控 |
+| --- | --- | --- |
+| Upload / 上传 | `mendlan accept 192.168.1.25:49761 input.zip` | `mendlan upload 192.168.1.25:49761 "test file.zip"` |
+| Download / 下载 | `mendlan offer 192.168.1.25:49761 sample.zip` | `mendlan download 192.168.1.25:49761 copy.zip` |
+
+单个普通文件最大 1 GiB。选择可信目标目录。已有普通文件需接收方在配对前输入 `OVERWRITE`。不接受目录或最终路径为符号链接的文件。双方核对配对码，传输时可按回车取消。接收方验证大小及 SHA-256 后提交临时文件。若回执丢失，重试前先核实目标文件。文件不会自动运行，敏感文件另行授权。
+
+<a id="results"></a>
+
+## 8. 输出与失败处理
+
+交互提示与运行提示写入标准错误。顶层成功通常退出 0，CLI 参数语法错误退出 2，其他失败为非零。单次 `exec` 可返回远端进程的非零码。`join` 中按行解析标准输出的 JSON Lines。无效输入有时只在标准错误中提示。未收到 `started` 时不要假定已创建任务。
+
+| 事件 | 含义 |
+| --- | --- |
+| `status` | 包含 `protocol`、`version`、`paused`、`remaining_seconds`、`inspect`、`logs`、`tasks`、`review`、`log_request`。检查 `review.pending.waiting_for` 的值是 `owner` 还是 `operator`。 |
+| `proposed` | 命令提案已编号，尚未启动。 |
+| `started`、`cancelling` | 用 `id` 跟踪任务，`kind` 标记查询类别或命令。 |
+| `completed` | 读取 `result`。命令完成后仍可能有非零退出码。 |
+| `failed`、`cancelled` | 无可用结果，检查可能存在的 `reason`。 |
+| `rejected` | 常见原因包括 `paused`、`read_only`、`busy`、`session_limit`、`unsupported`、`invalid_log_query`、`pending_review`、`pending_log_review`、`not_approved`、`not_running` 和 `invalid_request`。 |
+| `closed` | 会话正常结束。异常断开时可能没有此事件。 |
+
+以下为省略部分字段的示例。其他任务的结果可能穿插返回。
+
+```jsonl
+{"event":"started","kind":"disk","id":2}
+{"event":"completed","kind":"disk","id":2,"result":{"topic":"disk","issues":["smart_unavailable"]}}
+{"event":"rejected","reason":"read_only"}
+```
+
+- 采集失败原因包括 `component_missing`、`access_denied`、`timeout`、`unsupported`、`invalid_data`、`result_too_large`、`cancelled`、`collection_failed`。先核对现有证据，再决定是否需要更多权限。
+- v1.0.1 的原始报告、摘要和日志页增加 `coverage`。查看 `source`（system、application、kernel 或 unknown）、`from`、`to`、`count`（本次返回的事件数，并非匹配总数）、`truncated` 和 `issues`。报告另含 `driver_count`。没有截断标记不能证明有读取权限或日志完整留存。日志页顶层 `truncated` 也涵盖其他限制，单条正文截断看 `message_truncated`。
+- `events_limit`、`drivers_limit`、`restart_candidates_limit`、`before_limit`、`after_limit` 分别标明常规事件超过 100 条、驱动超过 512 项、Windows 重启候选超过 64 条、重启前后分别超过 50 条。Windows 先筛选来源和事件编号。摘要的 `timeline_truncated` 仅标记时间线展示超过 64 条。协议 1 的传输格式保持不变。旧版 `report` 可能拒绝含 `coverage` 的新原始 JSON，请使用新版。旧文件未记录的截断无法补推。
+- 原始报告包含 `start`、`end`、`system`、`drivers`、`events`、`issues` 及推导的 `restart_evidence`。摘要包含 `platform`、`start_utc`、`end_utc`、`hardware`、`driver_count`、`event_count`、`findings`、`timeline`、`issues`。`event_index` 是同一份原始报告中的零基事件下标。时间线仅保留最近 64 条已识别记录。
+- `--save` 对成功的摘要、专项和日志索引保存 `id`、`kind`、`result`。跳过失败任务、命令输出、正文页及检测到的敏感字段。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。

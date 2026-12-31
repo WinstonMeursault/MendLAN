@@ -17,7 +17,7 @@ try {
     $rows = @($events | ForEach-Object {
         $row = @{time=$_.TimeCreated.ToUniversalTime().ToString('o'); source=$_.ProviderName; id=[int]$_.Id; level=[int]$_.Level}
         $pos++
-        if ($q.messages -and $pos -gt (($q.page-1)*$q.limit) -and $pos -le ($q.page*$q.limit)) {
+        if ($q.messages -and $pos -gt (($q.page-1)*$q.limit) -and $pos -le [Math]::Min(500,($q.page*$q.limit))) {
             try {
                 $text = [string]$_.Message
                 $row.clipped = $text.Length -gt 680
