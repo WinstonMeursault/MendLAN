@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from contextlib import ExitStack
 
 exe = Path(sys.argv[1]).resolve()
@@ -34,7 +35,8 @@ with ExitStack() as cleanup:
     owner = start("host", "127.0.0.1:0")
     address = owner.stderr.readline().split()[2].decode()
     assert address.startswith("127.0.0.1:")
-    client = start("join", address)
+    saved = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) / "记录.jsonl"
+    client = start("join", address, "--save", saved)
     code = client.stderr.readline()
     assert code.startswith(b"Compare BOTH")
     assert any(line == code for line in owner.stderr)
@@ -64,6 +66,9 @@ with ExitStack() as cleanup:
         else:
             denied = receive("failed")
             assert denied["reason"] == "access_denied" and denied["result"] is None
+    entries = [json.loads(line) for line in saved.read_bytes().splitlines()]
+    assert len(entries) == (2 if sys.platform == "win32" else 1)
+    assert all(row["kind"] == "logs" for row in entries)
     send(client, "close")
     receive("closed")
     assert client.wait(timeout=5) == owner.wait(timeout=5) == 0

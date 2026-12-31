@@ -45,7 +45,12 @@ enum Action {
         announce: bool,
     },
     /// Join an attended session. Read actions from stdin and emit JSON Lines.
-    Join { address: SocketAddr },
+    Join {
+        address: SocketAddr,
+        /// Save successful diagnostic results to a new local JSONL file. Excludes commands and log text.
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
     /// Review one proposed command locally
     Maintain {
         address: SocketAddr,
@@ -192,7 +197,7 @@ fn main() -> io::Result<()> {
             minutes,
             announce,
         } => attended::host(address, Duration::from_secs(minutes * 60), announce)?,
-        Action::Join { address } => attended::join(address)?,
+        Action::Join { address, save } => attended::join(address, save.as_deref())?,
         Action::Maintain {
             address,
             timeout,

@@ -1,4 +1,5 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
+mod export;
 pub mod gui;
 mod logs;
 mod review;
@@ -283,9 +284,10 @@ fn parse(line: &str) -> Option<Request> {
     }
 }
 
-pub fn join(address: SocketAddr) -> io::Result<()> {
+pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true, approve)?;
+    let mut out = save.map(export::create).transpose()?;
     let mut initial = true;
     let mut available = Vec::<String>::new();
     let mut supports_logs = false;
@@ -344,6 +346,12 @@ pub fn join(address: SocketAddr) -> io::Result<()> {
                 );
             }
             writeln!(io::stdout(), "{event}")?;
+            if let Some(file) = out.as_mut()
+                && let Err(e) = export::append(file, &event)
+            {
+                eprintln!("Stopped saving diagnostic results: {}", e.kind());
+                out = None;
+            }
             if event["event"] == "closed" {
                 return Ok(());
             }
