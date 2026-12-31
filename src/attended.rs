@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Write},
-    net::{SocketAddr, TcpStream},
+    net::{Shutdown, SocketAddr, TcpStream},
     sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
@@ -154,11 +154,13 @@ impl Host {
             }
             let mut events = Vec::new();
             self.tasks.drain(&mut events);
+            let status_requested = matches!(request, Request::Status);
             if !matches!(request, Request::Status | Request::Poll) {
                 let reply = self.handle(request);
                 eprintln!("Local: {reply}");
                 events.push(reply);
-            } else if changed || matches!(request, Request::Status) {
+            }
+            if changed || status_requested {
                 events.push(self.status());
                 changed = false;
             }
@@ -183,11 +185,19 @@ pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
             "standard"
         }
     );
+    let interrupt = socket.try_clone()?;
     let session = pair(socket, false)?;
+    // Unblock the network loop and let Tasks::drop reap every worker before exit.
+    ctrlc::set_handler(move || {
+        let _ = interrupt.shutdown(Shutdown::Both);
+    })
+    .map_err(io::Error::other)?;
     eprintln!(
         "Session ready. Owner: pause | resume | review | readonly | cancel ID | status | close"
     );
-    let result = Host::new(lifetime, admin).serve(session, input());
+    let mut host = Host::new(lifetime, admin);
+    let result = host.serve(session, input());
+    drop(host);
     eprintln!("Session ended. Pair again to reconnect.");
     result
 }
@@ -224,16 +234,22 @@ fn parse(line: &str) -> Option<Request> {
 pub fn join(address: SocketAddr) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true)?;
+    let mut initial = true;
     let input = input();
     eprintln!("Session ready. Operator: diagnose [HOURS] | jobs | cancel ID | exec LINE | close");
     loop {
-        let request = match input.recv_timeout(POLL) {
-            Ok(line) => parse(&line).unwrap_or_else(|| {
-                eprintln!("Invalid action");
-                Request::Poll
-            }),
-            Err(mpsc::RecvTimeoutError::Timeout) => Request::Poll,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Request::Close,
+        let request = if initial {
+            initial = false;
+            Request::Status
+        } else {
+            match input.recv_timeout(POLL) {
+                Ok(line) => parse(&line).unwrap_or_else(|| {
+                    eprintln!("Invalid action");
+                    Request::Poll
+                }),
+                Err(mpsc::RecvTimeoutError::Timeout) => Request::Poll,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Request::Close,
+            }
         };
         session.send(&serde_json::to_vec(&request)?)?;
         let events: Vec<Value> = serde_json::from_slice(&session.receive()?)

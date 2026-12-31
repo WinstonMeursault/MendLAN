@@ -135,3 +135,24 @@ with ExitStack() as cleanup:
     client.kill()
     assert host.wait(timeout=8) != 0
 print("Disconnect closed the host during an active task")
+
+# A local interrupt must stop the OS job, not just the socket.
+if sys.platform != "win32":
+    import signal
+    import tempfile
+    import time
+    with tempfile.TemporaryDirectory(dir="target") as work, ExitStack() as cleanup:
+        host, client, _ = pair(cleanup)
+        send(host, "review")
+        event(client, "status")
+        submit(host, client, f"echo active > {work}/active; sleep 2; echo late > {work}/late")
+        for _ in range(100):
+            if (Path(work) / "active").exists():
+                break
+            time.sleep(0.02)
+        assert (Path(work) / "active").exists()
+        host.send_signal(signal.SIGINT)
+        host.wait(timeout=8)
+        time.sleep(2.2)
+        assert not (Path(work) / "late").exists(), "child outlived local interrupt"
+    print("Interrupt stopped the running process group")
