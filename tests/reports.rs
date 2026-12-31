@@ -142,3 +142,46 @@ fn collection_and_timeline_limits_are_independent() {
     assert_eq!(s["coverage"]["truncated"], true);
     assert!(!s.to_string().contains("private"));
 }
+
+#[test]
+fn case_files_are_bounded_and_never_echo_untrusted_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("维修.jsonl");
+    let run = |text: String, format: &str| {
+        std::fs::write(&path, text).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_mendlan"))
+            .arg("report")
+            .arg(&path)
+            .args(["--format", format])
+            .output()
+            .unwrap()
+    };
+    let first = json!({"id":2,"kind":"disk","result":{"topic":"disk","platform":"windows","collected_utc":"2026-12-30T10:00:00Z","volumes":[{"bytes":100,"free_bytes":3}],"issues":["smart_unavailable","[private](https://example.com)"],"model":"private"}});
+    let mut second = first.clone();
+    second["id"] = json!(1);
+    for format in ["summary", "markdown"] {
+        let out = run(format!("{first}\n{second}\n"), format);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("smart_unavailable") && text.contains("2026-12-30"));
+        assert!(!text.contains("private"));
+    }
+    let mut mixed = second.clone();
+    mixed["result"]["platform"] = json!("linux");
+    for text in [
+        format!("{first}\n{first}\n"),
+        format!("{first}\n{mixed}\n"),
+        format!("{first}\n{{"),
+        format!("{first}\n{second}"),
+    ] {
+        let out = run(text, "summary");
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    let stamp = "2026-12-30T10:01:00Z";
+    let row = |id, session| json!({"id":id,"session":session,"recorded_utc":stamp,"kind":"disk","event":"failed","reason":"timeout","result":null});
+    let a = row(1, "a".repeat(32));
+    let b = row(2, "b".repeat(32));
+    assert!(!run(format!("{a}\n{b}\n"), "summary").status.success());
+    let out = run(format!("{a}\n"), "summary");
+    assert!(out.status.success() && String::from_utf8(out.stdout).unwrap().contains("timeout"));
+}

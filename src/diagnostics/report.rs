@@ -1,4 +1,5 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
+mod case;
 use super::{Event, Report, hardware::Hardware};
 use serde::Serialize;
 use std::{
@@ -22,7 +23,7 @@ fn invalid() -> io::Error {
     )
 }
 
-pub fn load(path: &Path) -> io::Result<Report> {
+pub fn convert(path: &Path, format: Format) -> io::Result<()> {
     const MAX: usize = 8 * 1024 * 1024;
     let input: Box<dyn Read> = if path == Path::new("-") {
         Box::new(io::stdin())
@@ -34,12 +35,17 @@ pub fn load(path: &Path) -> io::Result<Report> {
     if bytes.len() > MAX {
         return Err(invalid());
     }
-    let mut data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let mut data: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(raw) if raw.get("start").is_some() => raw,
+        _ => return case::emit(&bytes, format),
+    };
     // The derived restart marker is not evidence. Recompute from the original rows.
     let fields = data.as_object_mut().ok_or_else(invalid)?;
     fields.remove("restart_evidence");
     fields.remove("coverage");
-    serde_json::from_value(data).map_err(|_| invalid())
+    serde_json::from_value::<Report>(data)
+        .map_err(|_| invalid())?
+        .emit(Some(format))
 }
 
 fn timestamp(text: &str) -> io::Result<OffsetDateTime> {

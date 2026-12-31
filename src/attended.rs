@@ -1,5 +1,5 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
-mod export;
+pub(crate) mod export;
 pub mod gui;
 mod logs;
 mod review;
