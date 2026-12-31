@@ -1,3 +1,4 @@
+pub mod report;
 #[cfg(unix)]
 mod unix;
 

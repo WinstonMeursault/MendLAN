@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory() as folder:
     report = json.loads(run("serve", [], "connect", ["--hours", "1"]))
     assert report["system"]["os"] and report["system"]["build"]
     assert "issues" in report and "events" in report
+    summary = json.loads(run("serve", [], "connect", ["--hours", "1", "--format", "summary"]))
+    assert "findings" in summary and "events" not in summary and "system" not in summary
     assert run("maintain", [], "exec", ["echo ready"]).strip() == b"ready"
     if WINDOWS:
         native = run("maintain", [], "exec", ["[Environment]::Is64BitProcess"])

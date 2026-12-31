@@ -6,6 +6,7 @@ mod privilege;
 mod remote;
 
 use clap::{Parser, Subcommand};
+use diagnostics::report::{self, Format};
 #[cfg(test)]
 use mendlan::session::Purpose;
 use mendlan::session::Session;
@@ -55,10 +56,19 @@ enum Action {
     },
     /// Show the local build target
     Info,
+    /// Redact a saved diagnostic JSON file (use - for stdin)
+    Report {
+        input: PathBuf,
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: Format,
+    },
     /// Collect a local diagnostic report
     Diagnose {
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=720))]
         hours: u16,
+        /// Emit a redacted report instead of raw diagnostic JSON
+        #[arg(long, value_enum)]
+        format: Option<Format>,
     },
     /// Authorize one diagnostic report on a specific interface
     Serve {
@@ -72,6 +82,9 @@ enum Action {
         address: SocketAddr,
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=720))]
         hours: u16,
+        /// Emit a redacted report instead of raw diagnostic JSON
+        #[arg(long, value_enum)]
+        format: Option<Format>,
     },
 }
 
@@ -167,7 +180,8 @@ fn main() -> io::Result<()> {
         Action::Offer { address, path } => files::run(address, &path, false, true)?,
         Action::Upload { address, path } => files::run(address, &path, true, true)?,
         Action::Download { address, path } => files::run(address, &path, true, false)?,
-        Action::Diagnose { hours } => println!("{}", diagnostics::collect(hours)?.json()),
+        Action::Report { input, format } => report::load(&input)?.emit(Some(format))?,
+        Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
         Action::Info => println!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         Action::Discover { interface, seconds } => {
             let addresses = discovery::discover(interface, seconds)
@@ -196,11 +210,15 @@ fn main() -> io::Result<()> {
             );
             result?;
         }
-        Action::Connect { address, hours } => {
+        Action::Connect {
+            address,
+            hours,
+            format,
+        } => {
             let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))
                 .inspect_err(|_| eprintln!("{}", discovery::HINT))?;
             let report = remote::request(Session::pair(socket, true, approve)?, hours)?;
-            println!("{}", report.json());
+            report.emit(format)?;
         }
     }
     Ok(())
