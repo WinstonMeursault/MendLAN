@@ -1,9 +1,15 @@
 """Check the local browser boundary without a desktop or external dependencies."""
 import http.client
 import json
+from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import urlsplit
+
+assets = Path(__file__).resolve().parents[1] / "src/attended/gui"
+for asset in ["index.html", "app.js", "style.css"]:
+    text = (assets / asset).read_text(encoding="utf-8").lower()
+    assert not any(mark in text for mark in ("\u00b7", "&middot;", "&#183;", "&#xb7;")), asset
 
 gui = subprocess.Popen([sys.argv[1], "gui", "--no-open"], stderr=subprocess.PIPE)
 try:

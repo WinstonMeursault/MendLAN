@@ -9,7 +9,7 @@ function render(data) {
   const {state, interfaces, admin} = data;
   const {phase, peer, status} = state;
   if (!$("ip").length) {
-    for (const [ip, name] of interfaces) $("ip").add(new Option(ip + " · " + name, ip));
+    for (const [ip, name] of interfaces) $("ip").add(new Option(ip + "（" + name + "）", ip));
   }
   if (session !== data.session) {
     previousTasks = ticket = undefined;
@@ -38,7 +38,7 @@ function render(data) {
   } else {
     const {paused, review, remaining_seconds: seconds, tasks} = status;
     title.textContent = paused ? "已暂停协助" : review.enabled ? "逐条审批中" : "只读诊断中";
-    tip.textContent = peer + "　·　剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒";
+    tip.textContent = "已连接 " + peer + "，剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒";
     $("pause").textContent = paused ? "恢复只读诊断" : "暂停协助";
     $("pause").onclick = () => act(paused ? "resume" : "pause");
     $("review").hidden = paused;
@@ -49,7 +49,7 @@ function render(data) {
     if (ticket !== p?.ticket) $("phrase").value = "";
     ticket = p?.ticket;
     if (p) {
-      $("shell").textContent = review.shell + (admin ? " · 管理员权限" : " · 普通权限");
+      $("shell").textContent = review.shell + (admin ? "（管理员权限）" : "（普通权限）");
       $("line").textContent = p.line;
       $("decision").hidden = p.waiting_for !== "owner";
       $("warning").textContent = $("decision").hidden ? "等待维修端确认，仍可拒绝。" :
@@ -61,7 +61,7 @@ function render(data) {
       $("tasks").textContent = tasks.length ? "" : "暂无任务";
       for (const t of tasks) {
         const row = document.createElement("div");
-        row.textContent = "#" + t.id + (t.kind === "command" ? " 命令 · " : " 诊断 · ") +
+        row.textContent = "#" + t.id + (t.kind === "command" ? " 命令　" : " 诊断　") +
           ({running:"进行中",completed:"已完成",failed:"失败",cancelled:"已取消",cancelling:"取消中"})[t.state];
         if (t.state === "running") {
           const btn = document.createElement("button");
