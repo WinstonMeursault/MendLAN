@@ -8,6 +8,7 @@ const PROTOCOL: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2s";
 #[derive(Clone, Copy, Debug)]
 pub enum Purpose {
     Diagnostics,
+    Attended,
     Upload,
     Download,
     Command,
@@ -16,6 +17,7 @@ pub enum Purpose {
 impl Purpose {
     fn prologue(self) -> &'static [u8] {
         match self {
+            Self::Attended => b"MendLAN/6/attended",
             Self::Diagnostics => b"MendLAN/1",
             Self::Upload => b"MendLAN/2/upload",
             Self::Download => b"MendLAN/2/download",
@@ -141,7 +143,12 @@ mod tests {
     use std::net::TcpListener;
     #[test]
     fn diagnostic_consent_cannot_authorize_maintenance() {
-        for purpose in [Purpose::Upload, Purpose::Download, Purpose::Command] {
+        for purpose in [
+            Purpose::Upload,
+            Purpose::Download,
+            Purpose::Command,
+            Purpose::Attended,
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let host = std::thread::spawn(move || {

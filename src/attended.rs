@@ -1,0 +1,316 @@
+//! One foreground pairing. Each request doubles as a heartbeat, even while idle.
+mod review;
+mod tasks;
+use crate::{approve, diagnostics, jobs, listen, privilege};
+use mendlan::session::{Purpose, Session};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Write},
+    net::{Shutdown, SocketAddr, TcpStream},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
+use tasks::Tasks;
+
+const POLL: Duration = Duration::from_millis(200);
+const SILENCE: Duration = Duration::from_secs(8);
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
+enum Request {
+    Poll,
+    Status,
+    Close,
+    Diagnose { hours: u16 },
+    Cancel { id: usize },
+    Propose { line: String },
+    Confirm { ticket: u32, admin: bool },
+}
+
+fn input() -> Receiver<String> {
+    let (tx, rx) = mpsc::sync_channel(8);
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn pair(socket: TcpStream, client: bool) -> io::Result<Session> {
+    let control = socket.try_clone()?;
+    let session = Session::pair_for(socket, client, Purpose::Attended, approve)?;
+    control.set_read_timeout(Some(SILENCE))?;
+    control.set_write_timeout(Some(SILENCE))?;
+    Ok(session)
+}
+
+struct Host {
+    expires: Instant,
+    paused: bool,
+    tasks: Tasks,
+    review: review::Review,
+}
+
+impl Host {
+    fn new(lifetime: Duration, admin: bool) -> Self {
+        Self {
+            expires: Instant::now() + lifetime,
+            paused: false,
+            tasks: Tasks::default(),
+            review: review::Review::new(admin),
+        }
+    }
+
+    fn owner(&mut self, line: &str) -> bool {
+        match line.trim() {
+            "pause" => {
+                self.paused = true;
+                self.review.revoke();
+                self.tasks.cancel_all();
+            }
+            "resume" => self.paused = false,
+            "review" if !self.paused => self.review.enabled = true,
+            "readonly" => {
+                self.review.revoke();
+                self.tasks.cancel_commands();
+            }
+            "status" | "jobs" => (),
+            "close" => return false,
+            _ if self.review.owner(line.trim()) => (),
+            _ => match parse(line) {
+                Some(Request::Cancel { id }) if self.tasks.cancel(id) => (),
+                _ => eprintln!(
+                    "Owner: pause | resume | review | readonly | cancel ID | status | close"
+                ),
+            },
+        }
+        eprintln!("Local: {}", self.status());
+        true
+    }
+
+    fn status(&self) -> Value {
+        json!({"event":"status","paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+    }
+
+    fn handle(&mut self, req: Request) -> Value {
+        match req {
+            Request::Cancel { id } if self.tasks.cancel(id) => {
+                json!({"event":"cancelling","id":id})
+            }
+            Request::Cancel { id } => json!({"event":"rejected","reason":"not_running","id":id}),
+            _ if self.paused => json!({"event":"rejected","reason":"paused"}),
+            Request::Propose { line } => self.review.propose(line),
+            Request::Confirm { ticket, admin } => {
+                let Some(line) = self.review.confirm(ticket, admin) else {
+                    return json!({"event":"rejected","reason":"not_approved","ticket":ticket});
+                };
+                self.tasks.start("command", self.expires, move |cancel| {
+                    jobs::attended(&line, cancel)
+                })
+            }
+            Request::Diagnose { hours } if (1..=720).contains(&hours) => {
+                eprintln!("Read-only diagnosis requested ({hours} h)");
+                self.tasks.start("diagnose", self.expires, move |cancel| {
+                    diagnostics::collect_until(hours, cancel)?.redacted()
+                })
+            }
+            _ => json!({"event":"rejected","reason":"invalid_request"}),
+        }
+    }
+
+    fn serve(&mut self, mut session: Session, input: Receiver<String>) -> io::Result<()> {
+        let mut changed = true;
+        loop {
+            let frame = session.receive()?;
+            let request: Request = serde_json::from_slice(&frame)
+                .map_err(|_| io::Error::other("invalid session request"))?;
+            changed |= self.review.expire();
+            let mut closing = matches!(request, Request::Close) || Instant::now() >= self.expires;
+            for _ in 0..8 {
+                match input.try_recv() {
+                    Ok(line) => {
+                        changed = true;
+                        if !self.owner(&line) {
+                            closing = true;
+                            break;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        closing = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+            if closing {
+                drop(std::mem::take(&mut self.tasks));
+                session.send(br#"[{"event":"closed"}]"#)?;
+                return Ok(());
+            }
+            let mut events = Vec::new();
+            self.tasks.drain(&mut events);
+            let status_requested = matches!(request, Request::Status);
+            if !matches!(request, Request::Status | Request::Poll) {
+                let reply = self.handle(request);
+                eprintln!("Local: {reply}");
+                events.push(reply);
+            }
+            if changed || status_requested {
+                events.push(self.status());
+                changed = false;
+            }
+            session.send(&serde_json::to_vec(&events)?)?;
+        }
+    }
+}
+
+pub fn host(address: SocketAddr, lifetime: Duration) -> io::Result<()> {
+    let admin = privilege::elevated()?;
+    let socket = listen(address)?;
+    eprintln!(
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries (1-720 h). Keep this console open.",
+        lifetime.as_secs() / 60
+    );
+    eprintln!(
+        "Commands disabled. Local shell: {}. Privilege: {}",
+        jobs::local_shell(),
+        if admin {
+            "ADMINISTRATOR / ROOT"
+        } else {
+            "standard"
+        }
+    );
+    let interrupt = socket.try_clone()?;
+    let session = pair(socket, false)?;
+    // Unblock the network loop and let Tasks::drop reap every worker before exit.
+    ctrlc::set_handler(move || {
+        let _ = interrupt.shutdown(Shutdown::Both);
+    })
+    .map_err(io::Error::other)?;
+    eprintln!(
+        "Session ready. Owner: pause | resume | review | readonly | cancel ID | status | close"
+    );
+    let mut host = Host::new(lifetime, admin);
+    let result = host.serve(session, input());
+    drop(host);
+    eprintln!("Session ended. Pair again to reconnect.");
+    result
+}
+
+fn parse(line: &str) -> Option<Request> {
+    if let Some(text) = line.strip_prefix("exec ") {
+        mendlan::approval::validate(text).ok()?;
+        return Some(Request::Propose {
+            line: text.to_string(),
+        });
+    }
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["RUN", ticket] => Some(Request::Confirm {
+            ticket: ticket.parse().ok()?,
+            admin: false,
+        }),
+        ["RUN", "ADMIN", ticket] => Some(Request::Confirm {
+            ticket: ticket.parse().ok()?,
+            admin: true,
+        }),
+        ["status" | "jobs"] => Some(Request::Status),
+        ["close"] => Some(Request::Close),
+        ["diagnose"] => Some(Request::Diagnose { hours: 24 }),
+        ["diagnose", h] => Some(Request::Diagnose {
+            hours: h.parse().ok()?,
+        }),
+        ["cancel", id] => Some(Request::Cancel {
+            id: id.parse().ok()?,
+        }),
+        _ => None,
+    }
+}
+
+pub fn join(address: SocketAddr) -> io::Result<()> {
+    let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
+    let mut session = pair(socket, true)?;
+    let mut initial = true;
+    let input = input();
+    eprintln!("Session ready. Operator: diagnose [HOURS] | jobs | cancel ID | exec LINE | close");
+    loop {
+        let request = if initial {
+            initial = false;
+            Request::Status
+        } else {
+            match input.recv_timeout(POLL) {
+                Ok(line) => parse(&line).unwrap_or_else(|| {
+                    eprintln!("Invalid action");
+                    Request::Poll
+                }),
+                Err(mpsc::RecvTimeoutError::Timeout) => Request::Poll,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Request::Close,
+            }
+        };
+        session.send(&serde_json::to_vec(&request)?)?;
+        let events: Vec<Value> = serde_json::from_slice(&session.receive()?)
+            .map_err(|_| io::Error::other("invalid session response"))?;
+        for event in events {
+            if event["event"] == "status" && event["review"]["pending"]["waiting_for"] == "operator"
+            {
+                let word = if event["review"]["admin"] == true {
+                    "RUN ADMIN"
+                } else {
+                    "RUN"
+                };
+                eprintln!(
+                    "Check the exact command, privilege and shell in the status below. Confirm with {word} TICKET within 60 seconds. Output may be sensitive."
+                );
+            }
+            writeln!(io::stdout(), "{event}")?;
+            if event["event"] == "closed" {
+                return Ok(());
+            }
+        }
+        io::stdout().flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_owner_changes_permissions() {
+        let mut host = Host::new(Duration::from_secs(10), false);
+        assert!(host.owner("pause") && host.paused);
+        assert!(parse("resume").is_none());
+        assert_eq!(
+            host.handle(Request::Diagnose { hours: 1 })["reason"],
+            "paused"
+        );
+        assert!(serde_json::from_str::<Request>(r#"{"action":"resume"}"#).is_err());
+        assert!(host.owner("resume") && !host.paused);
+        assert_eq!(
+            host.handle(Request::Diagnose { hours: 721 })["reason"],
+            "invalid_request"
+        );
+        assert!(!host.owner("close"));
+    }
+    #[test]
+    fn expired_or_abandoned_host_refuses_more_work() {
+        for expired in [false, true] {
+            let (host, mut client) = crate::pair(Purpose::Attended);
+            let (tx, rx) = mpsc::channel();
+            let lifetime = if expired {
+                Duration::ZERO
+            } else {
+                drop(tx);
+                Duration::from_secs(120)
+            };
+            let worker = thread::spawn(move || Host::new(lifetime, false).serve(host, rx));
+            client.send(br#"{"action":"status"}"#).unwrap();
+            assert_eq!(client.receive().unwrap(), br#"[{"event":"closed"}]"#);
+            worker.join().unwrap().unwrap();
+            assert!(client.receive().is_err());
+        }
+    }
+}

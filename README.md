@@ -1,8 +1,37 @@
 # MendLAN
 
-面向现场维修的便携式局域网工具。v0.5 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。每次启动只处理一项操作，结束后退出。默认的只读诊断、单文件传输和命令审批使用独立的配对流程，无常驻服务。
+面向现场维修的便携式局域网工具。v0.6 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
 
-## 现场快速开始
+## 一次配对，连续诊断
+
+双方使用 v0.6。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
+
+1. 机主运行 `.\mendlan.exe host 192.168.1.25:49761 --minutes 30`。
+2. 维修人员运行 `./mendlan join 192.168.1.25:49761`。
+3. 对照两端的全部五组字符，确认设备、身份和诊断范围。匹配时双方在 60 秒内各自输入 `YES`。每次会话只接受一个主控，默认允许重复获取脱敏诊断摘要。
+4. 在主控窗口逐行输入 `diagnose 1` 和 `diagnose 24`，可同时查询最近一小时和最近一天。用 `jobs` 查看状态，用 `cancel 2` 取消任务 2。结束时任一端输入 `close`。
+
+### 会话内操作
+
+| 输入方 | 输入 | 效果 |
+| --- | --- | --- |
+| 主控 | `diagnose [小时数]` | 启动只读任务，默认 24 小时，范围 1–720 小时。摘要在待修端生成，原始日志不随诊断结果传出 |
+| 双方 | `status` 或 `jobs` | 查看会话剩余时间、权限、待审批请求和任务状态 |
+| 双方 | `cancel 任务号` | 只取消指定的运行中任务 |
+| 机主 | `pause` | 取消全部任务，清除待审批请求并暂停受理 |
+| 机主 | `resume` | 恢复只读诊断，先前的命令权限不会恢复 |
+| 机主 | `review` | 接收逐条命令提案，每条均需另外批准 |
+| 机主 | `readonly` | 撤销命令权限，取消运行中的命令并清除待审批请求，保留诊断 |
+| 双方 | `close` | 结束会话，停止运行中任务，再次连接需重新配对 |
+
+**命令示例**　机主输入 `review` 后，维修人员可输入 `exec echo ready`。机主核对完整命令、权限和目标 Shell，按提示输入 `RUN 1` 或 `deny 1`。机主同意后，维修人员复核返回的提案再输入 `RUN 1`。管理员会话双方改用 `RUN ADMIN 1`。每一步各有 60 秒。始终使用屏幕显示的提案号。提案号只用于审批，成功启动后使用 `started` 中的任务号取消。一次只接受一项待审批提案。
+
+- 主控标准输出是 JSON Lines，每行一个事件。按任务号 `id` 关联 `started`、`completed`、`failed` 和 `cancelled`。命令完成后检查 `result.exit_code`，标准输出和错误输出各保留前 2048 字节，超出时 `truncated` 为真。命令输出没有脱敏，完整实时输出使用原有单次模式。
+- 每次会话最多启动 32 项任务，同时最多 2 项，满载时拒绝新任务，不自动排队或重试。结果只发送一次，`jobs` 保留状态。不要在命令、提案或输出中包含密码，也不要将命令结果自动交给云端 AI。
+- 配对后开始计时，默认 30 分钟，可设 1–120 分钟。会话到期、标准输入关闭、心跳中断或任一端退出时停止会话。取消不能回滚已发生的修改，强制终止进程或系统服务接管的工作可能需要人工复核。使用 `close` 正常结束。
+- 持续会话手动指定地址。公告仅用于下方单次诊断。文件仍用独立配对和本机指定的路径。持续会话不保存登录凭据，不支持无人值守重连。
+
+## 单次诊断快速开始
 
 1. 待修机在可信局域网中运行 `.\mendlan.exe serve 192.168.1.25:49761 --announce`。把示例地址换成本机实际网卡地址。macOS 和 Linux 使用 `./mendlan`。
 2. 主控运行 `./mendlan discover`，将 JSON 数组中的候选地址与机主屏幕核对。程序不主动连接候选设备。
@@ -19,7 +48,7 @@
 
 `diagnose` 与 `connect` 默认保留原始 JSON 输出。指定 `--format summary` 或 `--format markdown` 时，输出仅包含平台类别、UTC 时间、统计、采集限制及固定事件规则的结果。不会转抄日志正文、路径、设备型号、驱动名称或未知来源。仍需保护时间和故障信息。
 
-**远程数据边界**　`connect` 在主控端脱敏。若原始数据不能离开待修机，请在待修机运行 `mendlan diagnose --hours 24 --format summary`。机主同意本地诊断不代表同意向在线 AI 分享信息。
+**远程数据边界**　会话中的 `diagnose` 只传摘要。单次模式 `connect` 在主控端脱敏。若原始数据不能离开待修机，请在待修机运行 `mendlan diagnose --hours 24 --format summary`。机主同意本地诊断不代表同意向在线 AI 分享信息。
 
 已有原始文件时，可在本地运行以下命令。只使用未占用的输出文件名，避免覆盖原件。
 
@@ -31,13 +60,13 @@ umask 077
 
 `report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.5.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v0.6.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.5.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v0.6.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -55,16 +84,17 @@ umask 077
 
 ## 选择角色
 
-在待修机上启动左列的单次监听，在维修人员电脑上用右列发起连接。所有地址都指向待修机。Windows 在 PowerShell 中使用 `.\mendlan.exe`，macOS 和 Linux 在终端中使用 `./mendlan`。如果解压工具移除了执行权限，核验发布包后可在解压目录运行 `chmod +x mendlan`。
+在待修机上启动左列的监听，在维修人员电脑上用右列发起连接。所有地址都指向待修机。Windows 在 PowerShell 中使用 `.\mendlan.exe`，macOS 和 Linux 在终端中使用 `./mendlan`。如果解压工具移除了执行权限，核验发布包后可在解压目录运行 `chmod +x mendlan`。
 
 | 操作 | 待修机 | 维修人员电脑 |
 | --- | --- | --- |
+| 持续会话 | `host` | `join` |
 | 只读报告 | `serve` | `connect` |
 | 传给待修机 | `accept` | `upload` |
 | 取回文件 | `offer` | `download` |
 | 授权任务 | `maintain` | `exec` |
 
-v0.5 沿用 v0.3 命令协议，双方均需使用 v0.3 或更新版本。v0.2 的诊断及文件传输协议保留。
+单次命令沿用 v0.3 协议，双方均需使用 v0.3 或更新版本。v0.2 的诊断及文件传输协议保留。
 
 ## 保存原始只读诊断
 
@@ -142,7 +172,7 @@ cargo test --locked
 cargo build --locked --release
 ```
 
-产物位于 `target/release/`。测试需要本机回环连接，会实际读取系统摘要、驱动和系统事件。可运行 `python3 tests/loopback.py target/release/mendlan` 在临时目录验证五项操作，Windows 路径需加 `.exe`。请参阅[发布计划](ROADMAP.md)和 [AGPL-3.0-only](LICENSE)。
+产物位于 `target/release/`。测试需要本机回环连接，会实际读取系统摘要、驱动和系统事件。可运行 `python3 tests/loopback.py target/release/mendlan` 在临时目录验证五项操作，Windows 路径需加 `.exe`。持续会话另用 `python3 tests/attended.py target/release/mendlan` 验证。请参阅[发布计划](ROADMAP.md)和 [AGPL-3.0-only](LICENSE)。
 
 ### 验证跨架构兼容性与分包
 
@@ -152,7 +182,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v0.5.0
+python3 -B scripts/package.py target/artifacts target/dist/v0.6.0
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。
