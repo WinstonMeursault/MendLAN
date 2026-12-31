@@ -44,6 +44,20 @@ function render(data) {
     $("review").hidden = paused;
     $("review").textContent = review.enabled ? "撤销审批并停止命令" : "开启逐条审批";
     $("review").onclick = () => act(review.enabled ? "readonly" : "review");
+    const grant = status.log_request;
+    $("logRequest").hidden = !grant;
+    if (grant) {
+      const {id, scope:q} = grant;
+      $("logScope").textContent = [
+        "任务 #" + id + "　" + (q.channel === "system" ? "系统" : "应用程序"),
+        q.from + " 至 " + q.to,
+        "来源 " + (q.source || "全部") + "　级别 " + q.level,
+        "事件编号 " + (q.id.join(", ") || "全部"),
+        "第 " + q.page + " 页，最多 " + q.limit + " 条"
+      ].join("\n");
+      $("logReject").onclick = () => act("log_decision", {id, share:false});
+      $("logShare").onclick = () => act("log_decision", {id, share:true});
+    }
     const p = review.pending;
     $("proposal").hidden = !p;
     if (ticket !== p?.ticket) $("phrase").value = "";
@@ -61,7 +75,7 @@ function render(data) {
       $("tasks").textContent = tasks.length ? "" : "暂无任务";
       for (const t of tasks) {
         const row = document.createElement("div");
-        const label = {command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"}[t.kind];
+        const label = {logs:"日志索引", log_messages:"日志正文", command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"}[t.kind];
         row.textContent = "#" + t.id + " " + label + "　" +
           ({running:"进行中",completed:"已完成",failed:"失败",cancelled:"已取消",cancelling:"取消中"})[t.state];
         if (t.state === "running") {

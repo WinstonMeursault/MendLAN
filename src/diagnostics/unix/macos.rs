@@ -55,6 +55,35 @@ fn parse(row: &Value) -> Option<Event> {
     })
 }
 
+fn matching_rows(
+    reader: impl io::BufRead,
+    from: OffsetDateTime,
+    until: OffsetDateTime,
+    limit: usize,
+) -> io::Result<(Vec<Event>, bool)> {
+    use std::collections::VecDeque;
+    let mut rows = VecDeque::new();
+    let mut outside = false;
+    for line in reader.lines() {
+        let line = line?;
+        let Some(event) = serde_json::from_str(&line).ok().and_then(|row| parse(&row)) else {
+            continue;
+        };
+        let Ok(at) = OffsetDateTime::parse(&event.time, &Rfc3339) else {
+            continue;
+        };
+        if at < from || at >= until {
+            outside |= at >= until + time::Duration::seconds(1);
+            continue;
+        }
+        if rows.len() == limit {
+            rows.pop_front();
+        }
+        rows.push_back(event);
+    }
+    Ok((rows.into(), outside))
+}
+
 pub(super) fn events(
     p: &Probe,
     start: OffsetDateTime,
@@ -68,9 +97,8 @@ pub(super) fn events(
     let mut seconds = 30;
     while until > start && result.len() < limit {
         let from = start.max(until - time::Duration::seconds(seconds));
-        let rows = p.read(
-            "/usr/bin/log",
-            &[
+        let rows = super::super::capture_with(
+            Command::new("/usr/bin/log").env("LC_ALL", "C").args([
                 "show",
                 "--style",
                 "ndjson",
@@ -86,28 +114,39 @@ pub(super) fn events(
                 ),
                 "--predicate",
                 r#"process == "kernel" AND (messageType == error OR messageType == fault)"#,
-            ],
+            ]),
+            p.deadline,
+            p.cancelled,
+            move |stdout| matching_rows(io::BufReader::new(stdout), from, until, limit),
         );
-        let Ok(rows) = rows else {
-            if result.is_empty() {
-                return Err(io::Error::other("unavailable log"));
+        let (rows, outside) = match rows {
+            Ok(rows) => rows,
+            Err(e) if result.is_empty() => return Err(e),
+            Err(_) => {
+                issues.push("events_partial".into());
+                break;
             }
+        };
+        result.extend(rows.into_iter().rev().take(limit - result.len()));
+        // log show can fall back to the retained store for very old ranges.
+        if outside {
             issues.push("events_partial".into());
             break;
-        };
-        for line in rows.lines().rev() {
-            if let Some(e) = serde_json::from_str(line).ok().and_then(|row| parse(&row)) {
-                result.push(e);
-                if result.len() == limit {
-                    break;
-                }
-            }
         }
         until = from;
         seconds *= 4;
     }
     result.reverse();
     Ok(result)
+}
+#[cfg(test)]
+#[test]
+fn historical_query_excludes_newer_fallback_rows() {
+    let row=br#"{"timestamp":"2026-12-30 02:00:01.000000+0000","messageType":"Error","eventMessage":"private"}"#;
+    let start = OffsetDateTime::UNIX_EPOCH;
+    let (events, partial) =
+        matching_rows(&row[..], start, start + time::Duration::minutes(1), 10).unwrap();
+    assert!(events.is_empty() && partial);
 }
 #[cfg(test)]
 #[test]

@@ -104,6 +104,22 @@ fn capture(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Vec<u8>> {
+    capture_with(command, deadline, cancelled, |stdout| {
+        let mut bytes = Vec::new();
+        stdout.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(bytes)
+    })
+}
+
+fn capture_with<T: Send + 'static>(
+    command: &mut Command,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    read: impl FnOnce(std::process::ChildStdout) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     let check = || {
         if cancelled() {
             Err(io::Error::new(
@@ -126,11 +142,7 @@ fn capture(
         .stdout(Stdio::piped())
         .spawn()?;
     let stdout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        io::Result::Ok(bytes)
-    });
+    let reader = std::thread::spawn(move || read(stdout));
 
     let status = loop {
         if let Err(error) = check() {
@@ -146,9 +158,6 @@ fn capture(
     let bytes = reader
         .join()
         .map_err(|_| io::Error::other("collector pipe failed"))??;
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
     if !status.success() {
         return Err(io::Error::other("diagnostics failed or exceeded limit"));
     }

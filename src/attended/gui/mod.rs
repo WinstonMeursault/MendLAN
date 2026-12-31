@@ -31,6 +31,10 @@ enum Action {
     Pair {
         code: String,
     },
+    LogDecision {
+        id: usize,
+        share: bool,
+    },
     Pause,
     Resume,
     Review,
@@ -134,6 +138,13 @@ impl Run {
         let review = &state["status"]["review"];
         let pending = &review["pending"];
         let line = match action {
+            Action::LogDecision { id, share } if state["status"]["log_request"]["id"] == id => {
+                if share {
+                    format!("SHARE {id}")
+                } else {
+                    format!("denylogs {id}")
+                }
+            }
             Action::Pause => "pause".into(),
             Action::Resume => "resume".into(),
             Action::Review => "review".into(),

@@ -28,8 +28,8 @@ button:disabled{opacity:.5;cursor:wait}
 .danger,#error,#priv,#deny{color:#ad3429}
 .danger,#deny{border-color:#eed0cb;background:#fff7f6}
 pre{font:bold clamp(15px,2.2vw,24px)/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;background:#ebf5ef;border-radius:10px}
-#proposal{padding:18px;border-radius:12px;background:#fff2d8;margin:14px 0}
-#line{font-size:16px;background:white}
+#proposal,#logRequest{padding:18px;border-radius:12px;background:#fff2d8;margin:14px 0}
+#line,#logScope{font-size:16px;background:white}
 #phrase{width:100%}
 #tasks div{border-bottom:1px solid #dae4df;padding:8px 0}
 footer{text-align:center;font-size:13px;margin:28px 0}
