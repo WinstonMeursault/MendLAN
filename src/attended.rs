@@ -184,7 +184,7 @@ pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Resu
     let admin = privilege::elevated()?;
     let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
-        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries (1-720 h). Keep this console open.",
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers and event times (1-720 h). Keep this console open.",
         lifetime.as_secs() / 60
     );
     eprintln!(

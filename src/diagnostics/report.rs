@@ -1,5 +1,5 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
-use super::{Event, Report};
+use super::{Event, Report, hardware::Hardware};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -82,7 +82,17 @@ struct Finding {
 }
 
 #[derive(Serialize)]
-struct Summary {
+struct Occurrence {
+    source: &'static str,
+    id: u32,
+    utc: String,
+    event_index: usize,
+}
+
+#[derive(Serialize)]
+struct Summary<'a> {
+    hardware: Hardware<'a>,
+    timeline: Vec<Occurrence>,
     platform: &'static str,
     start_utc: String,
     end_utc: String,
@@ -93,7 +103,7 @@ struct Summary {
 }
 
 impl Report {
-    fn summary(&self) -> io::Result<Summary> {
+    fn summary(&self) -> io::Result<Summary<'_>> {
         let start = timestamp(&self.start)?;
         let end = timestamp(&self.end)?;
         if start > end {
@@ -119,6 +129,7 @@ impl Report {
             Some(s) if s.contains("Linux") || s.starts_with("Ubuntu ") => "Linux",
             _ => "未知",
         };
+        let mut timeline = Vec::new();
         let mut groups = BTreeMap::new();
         for (index, event) in self.events.iter().enumerate() {
             let Some((source, observation)) = signal(event) else {
@@ -132,6 +143,7 @@ impl Report {
                 issues.push("事件时间超出采集范围");
                 continue;
             }
+            timeline.push((at, index, source, event.id));
             let (count, latest, row) = groups
                 .entry((source, event.id, observation))
                 .or_insert((0, at, index));
@@ -141,6 +153,22 @@ impl Report {
                 *row = index;
             }
         }
+        timeline.sort_unstable();
+        if timeline.len() > 64 {
+            timeline.drain(..timeline.len() - 64);
+            issues.push("时间线仅展示最近 64 条已识别事件");
+        }
+        let timeline = timeline
+            .into_iter()
+            .map(|(at, event_index, source, id)| {
+                Ok(Occurrence {
+                    source,
+                    id,
+                    utc: utc(at)?,
+                    event_index,
+                })
+            })
+            .collect::<io::Result<_>>()?;
         issues.sort_unstable();
         issues.dedup();
         let mut findings = Vec::new();
@@ -155,6 +183,8 @@ impl Report {
             });
         }
         Ok(Summary {
+            hardware: Hardware::new(self.system.as_ref(), &self.drivers),
+            timeline,
             platform,
             start_utc: utc(start)?,
             end_utc: utc(end)?,
@@ -179,13 +209,26 @@ impl Report {
     }
 }
 
-impl Summary {
+impl Summary<'_> {
     fn markdown(&self) {
         println!("# MendLAN 维修报告\n\n**只读诊断（{}）**\n", self.platform);
         println!(
             "采集时段为 {} 至 {}（UTC）。共取得 {} 条驱动记录、{} 条事件。\n",
             self.start_utc, self.end_utc, self.driver_count, self.event_count
         );
+        let hw = &self.hardware;
+        if let Some(build) = hw.build {
+            println!("系统构建版本 {build}\n");
+        }
+        if let Some(bytes) = hw.memory_bytes {
+            println!("物理内存 {:.1} GiB\n", bytes as f64 / 1073741824.0);
+        }
+        for name in hw.cpu.iter().chain(&hw.gpu) {
+            println!("- {name}");
+        }
+        for d in &hw.drivers {
+            println!("- {} {}", d.name, d.version.as_deref().unwrap_or_default());
+        }
         if !self.issues.is_empty() {
             println!("**采集限制**　{}。\n", self.issues.join("、"));
         }
@@ -209,8 +252,17 @@ impl Summary {
             }
             println!("\n各行按来源和事件编号汇总，次数可能对应同一故障。原始事件下标从 0 开始。");
         }
+        if !self.timeline.is_empty() {
+            println!("\n## 已识别事件时间线（UTC）\n");
+            for item in &self.timeline {
+                println!(
+                    "- {} {} {} `events[{}]`",
+                    item.utc, item.source, item.id, item.event_index
+                );
+            }
+        }
         println!(
-            "\n## 建议复核\n\n先与机主核对故障时间和现象，再在本机查阅对应时段的原始记录。仅凭这些记录无法确定根因或确认已修复。\n\n本报告省略设备标识和日志正文，仍保留 UTC 时间。分享前请征得机主同意。"
+            "\n## 建议复核\n\n先与机主核对故障时间和现象，再在本机查阅对应时段的原始记录。仅凭这些记录无法确定根因或确认已修复。\n\n本报告省略原始日志正文，保留部分硬件规格、驱动和 UTC 时间。分享前请征得机主同意。"
         );
     }
 }

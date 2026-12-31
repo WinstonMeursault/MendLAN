@@ -1,3 +1,4 @@
+mod hardware;
 pub mod report;
 #[cfg(unix)]
 mod unix;
