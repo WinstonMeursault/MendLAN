@@ -19,6 +19,8 @@ use std::{
 };
 use tasks::Tasks;
 
+// An absent revision is the pre-1.0 layout. New optional features stay opt-in.
+const PROTOCOL: u64 = 1;
 const POLL: Duration = Duration::from_millis(200);
 const SILENCE: Duration = Duration::from_secs(8);
 
@@ -109,7 +111,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","logs":true,"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
@@ -284,10 +286,32 @@ fn parse(line: &str) -> Option<Request> {
     }
 }
 
+fn validate_status(status: &Value) -> io::Result<()> {
+    if status
+        .get("protocol")
+        .is_some_and(|v| v.as_u64() != Some(PROTOCOL))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "incompatible attended protocol; update both ends",
+        ));
+    }
+    if !status["paused"].is_boolean()
+        || !status["review"]["enabled"].is_boolean()
+        || !status["tasks"].is_array()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid session status",
+        ));
+    }
+    Ok(())
+}
+
 pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true, approve)?;
-    let mut out = save.map(export::create).transpose()?;
+    let mut out = None;
     let mut initial = true;
     let mut available = Vec::<String>::new();
     let mut supports_logs = false;
@@ -297,7 +321,6 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
     );
     loop {
         let request = if initial {
-            initial = false;
             Request::Status
         } else {
             match input.recv_timeout(POLL) {
@@ -329,8 +352,23 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
         session.send(&serde_json::to_vec(&request)?)?;
         let events: Vec<Value> = serde_json::from_slice(&session.receive()?)
             .map_err(|_| io::Error::other("invalid session response"))?;
+        if initial
+            && !events
+                .iter()
+                .any(|e| e["event"] == "status" || e["event"] == "closed")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing initial session status",
+            ));
+        }
         for event in events {
             if event["event"] == "status" {
+                validate_status(&event)?;
+                if initial {
+                    out = save.map(export::create).transpose()?;
+                    initial = false;
+                }
                 supports_logs = event["logs"] == true;
                 available = serde_json::from_value(event["inspect"].clone()).unwrap_or_default();
             }
@@ -363,6 +401,26 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_revision_and_legacy_layout() {
+        let mut status = Host::new(Duration::from_secs(60), false).status();
+        assert_eq!(status["protocol"], 1);
+        assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+        validate_status(&status).unwrap();
+        for wrong in [json!(2), json!("1"), Value::Null] {
+            status["protocol"] = wrong;
+            assert_eq!(
+                validate_status(&status).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        for key in ["protocol", "version", "inspect", "logs"] {
+            status.as_object_mut().unwrap().remove(key);
+        }
+        validate_status(&status).unwrap();
+        status["paused"] = Value::Null;
+        assert!(validate_status(&status).is_err());
+    }
     #[test]
     fn only_owner_changes_permissions() {
         let mut host = Host::new(Duration::from_secs(10), false);
