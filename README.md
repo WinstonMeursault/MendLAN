@@ -109,6 +109,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.5.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.6.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).
