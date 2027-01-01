@@ -51,9 +51,21 @@ with ExitStack() as cleanup:
     page.goto(host.stderr.readline().decode().split()[1])
     page.wait_for_selector("#start")
     assert "#" not in page.url
-    page.click("#checkup")
+    page.set_viewport_size({"width": 320, "height": 720})
+    page.emulate_media(color_scheme="dark")
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.id") == "language"
+    page.select_option("#language", "en")
+    page.wait_for_selector("text=Start a support session")
+    assert page.inner_text("#minutes option:checked") == "30 minutes"
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(15, 26, 24)"
+    page.focus("#checkup")
+    page.keyboard.press("Enter")
     page.wait_for_selector("#download", timeout=300000)
+    assert page.inner_text("#download") == "Download redacted bundle"
     page.click("summary")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     preview = page.text_content("#preview")
     assert len(preview.splitlines()) == 9
     with page.expect_download() as download:
@@ -62,6 +74,10 @@ with ExitStack() as cleanup:
     page.click("#stop")
     page.wait_for_selector("#start")
     assert not page.text_content("#preview")
+    page.select_option("#language", "zh-CN")
+    page.wait_for_selector("text=开启现场协助")
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 1024, "height": 780})
     client = connect()
     page.click("#stop")
     send("YES")
@@ -74,8 +90,13 @@ with ExitStack() as cleanup:
     assert "MendLAN" in page.inner_text("#machine")
     assert page.is_visible("#access")
     send("system")
-    page.wait_for_selector("text=已完成")
+    page.wait_for_selector("#tasks >> text=已完成")
     send("logs --messages --limit 1")
+    page.wait_for_selector("#logReject")
+    page.select_option("#language", "en")
+    page.wait_for_selector("text=Share this page of log text?")
+    assert "Task #" in page.inner_text("#logScope")
+    page.select_option("#language", "zh-CN")
     page.click("#logReject")
     page.wait_for_selector("text=未获授权")
     page.click("#review")
