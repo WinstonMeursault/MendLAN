@@ -1,6 +1,7 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
 mod case;
 pub mod offline;
+mod timeline;
 pub(crate) use case::reason as safe_reason;
 
 pub(crate) fn safe_result(data: &serde_json::Value) -> std::io::Result<serde_json::Value> {
@@ -45,6 +46,7 @@ pub fn convert(path: &Path, format: Format) -> io::Result<()> {
         return Err(invalid());
     }
     let mut data: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(raw) if raw.get("samples").is_some() => return timeline::standalone(&raw, format),
         Ok(raw) if raw.get("start").is_some() => raw,
         _ => return case::emit(&bytes, format),
     };

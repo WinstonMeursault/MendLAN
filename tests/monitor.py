@@ -50,6 +50,9 @@ with ExitStack() as cleanup:
     send(client,"status")
     receive("status")  # the previous response has now been flushed to --save
     assert json.loads(path.read_bytes())["result"]==data
+    summary=json.loads(subprocess.check_output([exe,"report",str(path),"--format","summary"]))
+    timeline=summary["records"][0]["performance_timeline"]
+    assert len(timeline["metrics"]["cpu_percent"]["chart"])==2
     send(client,"monitor")
     task=receive("started")["id"]
     send(owner,"cancel "+str(task))

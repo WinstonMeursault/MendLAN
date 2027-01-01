@@ -238,6 +238,7 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
     }
     let mut ids = BTreeSet::new();
     let mut records = vec![];
+    let mut markers = vec![];
     let mut session = None;
     let mut platform = None;
     let mut bundle = false;
@@ -295,7 +296,8 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             _ => return Err(invalid()),
         };
         let kind = row.kind.as_str();
-        if !matches!(kind, "logs" | "diagnose") && Topic::from_str(kind, false).is_err() {
+        if !matches!(kind, "logs" | "diagnose" | "monitor") && Topic::from_str(kind, false).is_err()
+        {
             return Err(invalid());
         }
         let state = row.event.as_deref().unwrap_or("completed");
@@ -306,6 +308,7 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             }
             "completed" if !crate::attended::export::sensitive(r) => {
                 let valid = match kind {
+                    "monitor" => true,
                     "logs" => r["query"]["messages"] == false && r["events"].is_array(),
                     "diagnose" => r["findings"].is_array() && r.get("events").is_none(),
                     _ => r["topic"] == kind,
@@ -327,7 +330,18 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
                     ));
                 }
                 platform = platform.or(os);
-                facts(r, 0)?
+                match kind {
+                    "monitor" => crate::diagnostics::monitor::checked(r).map_err(|_| invalid())?,
+                    "logs" => {
+                        super::timeline::markers(&mut markers, row.id, &r["events"], "time")?;
+                        facts(r, 0)?
+                    }
+                    "diagnose" => {
+                        super::timeline::markers(&mut markers, row.id, &r["timeline"], "utc")?;
+                        facts(r, 0)?
+                    }
+                    _ => facts(r, 0)?,
+                }
             }
             _ => return Err(invalid()),
         };
@@ -338,6 +352,12 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
     }
     if records.is_empty() || (bundle && records.len() != super::offline::KINDS.len()) {
         return Err(invalid());
+    }
+    markers.sort_by_key(|m| m.at);
+    for record in &mut records {
+        if record["kind"] == "monitor" && record["event"] == "completed" {
+            record["performance_timeline"] = super::timeline::build(&record["data"], &markers)?;
+        }
     }
     let legacy = session.is_none();
     match format {
@@ -372,6 +392,10 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
                         note["hypothesis"].as_str().unwrap(),
                         note["suggestion"].as_str().unwrap()
                     );
+                }
+                if let Some(timeline) = row.get("performance_timeline") {
+                    super::timeline::markdown(&row["data"], timeline);
+                    continue;
                 }
                 for (key, value) in row["data"].as_object().unwrap() {
                     println!("- `{key}`  `{value}`")
