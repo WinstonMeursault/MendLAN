@@ -110,6 +110,13 @@ enum Action {
         #[arg(long, value_enum, default_value = "markdown")]
         format: Format,
     },
+    /// Compare two redacted checkup bundles or join --save JSONL files
+    Diff {
+        before: PathBuf,
+        after: PathBuf,
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: Format,
+    },
     /// Collect a local diagnostic report
     Diagnose {
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=720))]
@@ -245,6 +252,11 @@ fn main() -> io::Result<()> {
         Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Checkup { export } => report::offline::run(export.as_deref())?,
         Action::Report { input, format } => report::convert(&input, format)?,
+        Action::Diff {
+            before,
+            after,
+            format,
+        } => report::diff(&before, &after, format)?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
         Action::Monitor(plan) => {
             use std::sync::{

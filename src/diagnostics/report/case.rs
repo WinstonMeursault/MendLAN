@@ -1,10 +1,32 @@
 //! Read one bounded session. Only known fields and fixed vocabulary reach the report.
-use super::{Format, invalid, timestamp, utc};
+pub(super) use super::timestamp;
+use super::{Format, invalid, utc};
 use crate::diagnostics::inspect::Topic;
 use clap::ValueEnum;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io};
+
+#[derive(Serialize)]
+pub(super) struct CaseRecord {
+    pub(super) id: u8,
+    pub(super) kind: String,
+    pub(super) event: &'static str,
+    pub(super) recorded_utc: Value,
+    pub(super) focus: &'static str,
+    pub(super) data: Value,
+    pub(super) guidance: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) performance_timeline: Option<Value>,
+}
+
+pub(super) struct ParsedCase {
+    pub(super) platform: Option<&'static str>,
+    pub(super) session: Option<String>,
+    pub(super) legacy_unverified: bool,
+    pub(super) bundle: bool,
+    pub(super) records: Vec<CaseRecord>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,9 +133,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                     .collect(),
             ),
             "issue" => json!(reason(v.as_str().ok_or_else(invalid)?)),
-            "source" | "channel" | "health" | "smart_status" | "class" | "level"
-                if v.is_string() =>
-            {
+            "source" | "channel" | "health" | "smart_status" | "level" if v.is_string() => {
                 match v.as_str().unwrap() {
                     "system"
                     | "application"
@@ -148,6 +168,21 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                     | "Application Hang" => v.clone(),
                     _ => json!("other"),
                 }
+            }
+            "class" if v.is_string() => match v.as_str().unwrap() {
+                "DISPLAY" | "NET" | "MEDIA" | "HDC" | "SCSIADAPTER" | "DISKDRIVE" | "BLUETOOTH"
+                | "USB" | "OTHER" => v.clone(),
+                _ => json!("other"),
+            },
+            "file_type" if v.is_string() => match v.as_str().unwrap() {
+                "panic" | "crash" => v.clone(),
+                _ => json!("other"),
+            },
+            "build" | "firmware" | "os_version" | "version" if v.is_string() => {
+                let Some(ver) = super::super::hardware::version(v.as_str().unwrap()) else {
+                    continue;
+                };
+                json!(ver)
             }
             "truncated"
             | "timeline_truncated"
@@ -196,6 +231,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             | "total_memory_bytes"
             | "cpu_percent"
             | "disk_bytes_per_second"
+            | "first_disk_mb_per_second"
             | "battery_id"
             | "partition_id"
             | "disk_id"
@@ -229,7 +265,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
     Ok(out)
 }
 
-pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
+pub(super) fn parse(bytes: &[u8]) -> io::Result<ParsedCase> {
     if !bytes.ends_with(b"\n") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -276,7 +312,7 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             ));
         }
         if records.is_empty() {
-            session = row.session.clone()
+            session = row.session.clone();
         }
         if row.session != session {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "mixed sessions"));
@@ -289,9 +325,14 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             _ => return Err(invalid()),
         };
         let focus = match row.focus.as_deref() {
-            Some(
-                s @ ("basic" | "crash" | "gpu" | "slow" | "battery" | "disk" | "network" | "app"),
-            ) => s,
+            Some("basic") => "basic",
+            Some("crash") => "crash",
+            Some("gpu") => "gpu",
+            Some("slow") => "slow",
+            Some("battery") => "battery",
+            Some("disk") => "disk",
+            Some("network") => "network",
+            Some("app") => "app",
             None => "manual",
             _ => return Err(invalid()),
         };
@@ -300,11 +341,16 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
         {
             return Err(invalid());
         }
-        let state = row.event.as_deref().unwrap_or("completed");
+        let state = match row.event.as_deref() {
+            None | Some("completed") => "completed",
+            Some("failed") => "failed",
+            Some("cancelled") => "cancelled",
+            _ => return Err(invalid()),
+        };
         let r = &row.result;
         let data = match state {
             "failed" | "cancelled" if r.is_null() => {
-                json!({"issue":reason(row.reason.as_deref().ok_or_else(invalid)?)})
+                json!({"issue": reason(row.reason.as_deref().ok_or_else(invalid)?)})
             }
             "completed" if !crate::attended::export::sensitive(r) => {
                 let valid = match kind {
@@ -346,46 +392,65 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             _ => return Err(invalid()),
         };
         let guidance = crate::diagnostics::advice::assess(kind, &data);
-        records.push(
-            json!({"id":row.id,"kind":kind,"event":state,"recorded_utc":recorded,"focus":focus,"data":data,"guidance":guidance}),
-        );
+        records.push(CaseRecord {
+            id: row.id,
+            kind: row.kind,
+            event: state,
+            recorded_utc: recorded,
+            focus,
+            data,
+            guidance,
+            performance_timeline: None,
+        });
     }
     if records.is_empty() || (bundle && records.len() != super::offline::KINDS.len()) {
         return Err(invalid());
     }
     markers.sort_by_key(|m| m.at);
     for record in &mut records {
-        if record["kind"] == "monitor" && record["event"] == "completed" {
-            record["performance_timeline"] = super::timeline::build(&record["data"], &markers)?;
+        if record.kind == "monitor" && record.event == "completed" {
+            record.performance_timeline = Some(super::timeline::build(&record.data, &markers)?);
         }
     }
-    let legacy = session.is_none();
+    let legacy_unverified = session.is_none();
+    Ok(ParsedCase {
+        platform,
+        session,
+        legacy_unverified,
+        bundle,
+        records,
+    })
+}
+
+pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
+    let parsed = parse(bytes)?;
     match format {
         Format::Summary => println!(
             "{}",
-            json!({"platform":platform,"legacy_unverified":legacy,"records":records})
+            json!({
+                "platform": parsed.platform,
+                "legacy_unverified": parsed.legacy_unverified,
+                "records": parsed.records
+            })
         ),
         Format::Markdown => {
             println!(
                 "# MendLAN 维修报告\n\n平台 {}，共 {} 项。记录时间不代表故障时间。未记录的任务及故障原因无法推断。",
-                platform.unwrap_or("未知"),
-                records.len()
+                parsed.platform.unwrap_or("未知"),
+                parsed.records.len()
             );
-            if legacy {
+            if parsed.legacy_unverified {
                 println!("\n旧版记录缺少会话标识和保存时间，无法核实是否来自同一设备。")
             }
-            for row in records {
+            for row in &parsed.records {
                 println!(
                     "\n## 任务 {}  {} / {}  {}\n",
-                    row["id"],
-                    row["focus"].as_str().unwrap(),
-                    row["kind"].as_str().unwrap(),
-                    row["event"].as_str().unwrap()
+                    row.id, row.focus, row.kind, row.event
                 );
-                if let Some(t) = row["recorded_utc"].as_str() {
+                if let Some(t) = row.recorded_utc.as_str() {
                     println!("记录时间 {t}\n")
                 }
-                for note in row["guidance"].as_array().unwrap() {
+                for note in &row.guidance {
                     println!(
                         "- 观测　{}\n- 可能原因　{}\n- 建议　{}\n",
                         note["observation"].as_str().unwrap(),
@@ -393,15 +458,98 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
                         note["suggestion"].as_str().unwrap()
                     );
                 }
-                if let Some(timeline) = row.get("performance_timeline") {
-                    super::timeline::markdown(&row["data"], timeline);
+                if let Some(timeline) = &row.performance_timeline {
+                    super::timeline::markdown(&row.data, timeline);
                     continue;
                 }
-                for (key, value) in row["data"].as_object().unwrap() {
+                for (key, value) in row.data.as_object().unwrap() {
                     println!("- `{key}`  `{value}`")
                 }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_filters_versions_disk_throughput_and_crash_file_type() {
+        let filtered = facts(
+            &json!({
+                "build": " 26100.1 ",
+                "firmware": "F.12",
+                "os_version": "15.2-arm64",
+                "version": "ignore [link](https://example.org)",
+                "first_disk_mb_per_second": 42.5,
+                "file_type": "panic"
+            }),
+            0,
+        )
+        .unwrap();
+        assert_eq!(filtered["build"], "26100.1");
+        assert_eq!(filtered["firmware"], "F.12");
+        assert_eq!(filtered["os_version"], "15.2-arm64");
+        assert!(filtered.get("version").is_none());
+        assert_eq!(filtered["first_disk_mb_per_second"], 42.5);
+        assert_eq!(filtered["file_type"], "panic");
+
+        let other = facts(
+            &json!({
+                "file_type": "core_dump",
+                "first_disk_mb_per_second": "bad",
+                "build": "no-digits"
+            }),
+            0,
+        )
+        .unwrap();
+        assert_eq!(other["file_type"], "other");
+        assert!(other.get("first_disk_mb_per_second").is_none());
+        assert!(other.get("build").is_none());
+        assert_eq!(facts(&json!({"class": "USB"}), 0).unwrap()["class"], "USB");
+        assert_eq!(
+            facts(&json!({"class": "private"}), 0).unwrap()["class"],
+            "other"
+        );
+    }
+
+    #[test]
+    fn parse_preserves_metadata_and_rejects_invalid_inputs() {
+        let session = "0123456789abcdef0123456789abcdef";
+        let mut lines = String::new();
+        for (idx, kind) in super::super::offline::KINDS.iter().enumerate() {
+            let result = if *kind == "diagnose" {
+                json!({"platform": "Windows", "findings": []})
+            } else {
+                json!({"topic": kind, "platform": "windows", "build": "26100"})
+            };
+            lines.push_str(
+                &json!({
+                    "bundle_version": 1,
+                    "id": idx + 1,
+                    "kind": kind,
+                    "focus": "basic",
+                    "event": "completed",
+                    "session": session,
+                    "recorded_utc": "2026-12-30T10:00:00Z",
+                    "result": result
+                })
+                .to_string(),
+            );
+            lines.push('\n');
+        }
+        let parsed = parse(lines.as_bytes()).unwrap();
+        assert!(parsed.bundle);
+        assert!(!parsed.legacy_unverified);
+        assert_eq!(parsed.platform, Some("windows"));
+        assert_eq!(parsed.session.as_deref(), Some(session));
+        assert_eq!(parsed.records.len(), 9);
+        assert_eq!(parsed.records[0].data["build"], "26100");
+        assert_eq!(parsed.records[0].event, "completed");
+
+        let err = parse(lines.trim_end().as_bytes()).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 }

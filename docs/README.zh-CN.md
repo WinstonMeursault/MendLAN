@@ -10,7 +10,7 @@
 
 没有网络或不方便配对时，在本机网页点击「仅做本机体检」。查看九项检查结果，展开「查看完整导出内容」，核对后下载脱敏包。网页右上角可切换中英文，配色跟随系统。选择「清除并返回」会清除网页中的数据，下载文件仍保留。
 
-也可以在待修机运行 `./mendlan checkup`，仅将预览输出到终端。要导出同次采样的数据，运行 `./mendlan checkup --export "离线体检.jsonl"`。用机主同意的方式把文件交给维修人员，在主控机执行 `./mendlan report "离线体检.jsonl" > repair.md`。包中仍有硬件型号和时间，分享前请复核。
+也可以在待修机运行 `./mendlan checkup`，仅将预览输出到终端。要导出同次采样的数据，运行 `./mendlan checkup --export "离线体检.jsonl"`。用机主同意的方式把文件交给维修人员，在主控机执行 `./mendlan report "离线体检.jsonl" > repair.md`，或使用 `./mendlan diff before.jsonl after.jsonl > diff.md`（加 `--format summary` 输出 JSON）对比维修前后的两份脱敏体检包。包中仍有硬件型号和时间，分享前请复核。
 
 ## 跨工具使用同一次配对
 
@@ -89,7 +89,7 @@ logs --channel application --source "Application Error" --id 1000 --hours 24
 
 ### 保存诊断结果
 
-主控运行 `./mendlan join 192.168.1.25:49761 --save case.jsonl`。配对后在主控本地新建文件，不覆盖已有文件。逐项保存诊断摘要、专项查询及日志索引，含任务号、随机会话编号、保存时间和结果。失败与取消的只读任务仅保留状态及原因，跳过命令、审批和日志正文页。不要直接重定向整个会话来替代此选项，标准输出仍可能含敏感数据。在会话里输入 `checkup`，等到 `checkup_finished` 后可继续输入 `checkup gpu`。其他专项为 crash、slow、battery、disk、network 和 app。用 `cancel checkup` 停止整组。结束会话后执行 `./mendlan report case.jsonl > repair.md`，分享前复核。
+主控运行 `./mendlan join 192.168.1.25:49761 --save case.jsonl`。配对后在主控本地新建文件，不覆盖已有文件。逐项保存诊断摘要、专项查询及日志索引，含任务号、随机会话编号、保存时间和结果。失败与取消的只读任务仅保留状态及原因，跳过命令、审批和日志正文页。不要直接重定向整个会话来替代此选项，标准输出仍可能含敏感数据。在会话里输入 `checkup`，等到 `checkup_finished` 后可继续输入 `checkup gpu`。其他专项为 crash、slow、battery、disk、network 和 app。用 `cancel checkup` 停止整组。结束会话后执行 `./mendlan report case.jsonl > repair.md`。如需对比维修前后的两份脱敏体检包或会话 JSONL，可运行 `./mendlan diff before.jsonl after.jsonl > diff.md`（或 `--format summary`）；`diff` 仅接受 8 MiB 以内的本地普通脱敏 JSONL（不支持 `-` 或原始报告），拒绝跨平台对比，严禁按临时编号或数组下标配对磁盘和电池，且不得将缺失、失败或“修后采样未再触发”视为已彻底修复。分享前复核。
 
 ### 会话内操作
 
