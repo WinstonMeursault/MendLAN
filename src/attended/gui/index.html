@@ -42,6 +42,11 @@
 <div id="active" hidden>
 <div id="live" role="status"></div>
 <div id="controls"><button id="pause">暂停协助</button><button id="review">开启逐条审批</button></div>
+<div id="ai" hidden>
+<p id="aiInfo"><span data-en="AI access is off. Confirm the service and scope with the technician first. Approval allows AI tools to read filtered results, including cached results, and send them to the agreed provider.">AI 访问默认关闭。请先和维修人员核对服务商与范围。授权后，AI 工具可读取本次会话已缓存和后续的脱敏结果，并可发送给约定的服务商。</span></p>
+<button id="allowAi"><span data-en="Allow AI access for this session">仅本次允许 AI 访问</span></button>
+<button id="denyAi" class="danger"><span data-en="Revoke AI access and stop all tasks">撤销 AI 访问并停止全部任务</span></button>
+</div>
 <div id="logRequest" hidden>
 <strong><span data-en="Share this page of log text?">是否分享这一页日志正文？</span></strong>
 <p><span data-en="Excerpts can contain names, paths and other personal data. Check the UTC window and filters. The request expires in 60 seconds.">正文可能含姓名、路径和其他私人信息。请核对 UTC 时间和筛选条件，仅在同意后分享。60 秒内未确认将拒绝。</span></p>

@@ -3,6 +3,8 @@ mod checkup;
 pub(crate) mod export;
 pub mod gui;
 mod logs;
+pub mod manager;
+pub mod mcp;
 mod review;
 mod tasks;
 use crate::diagnostics::inspect::{Topic, inspect};
@@ -29,6 +31,7 @@ const SILENCE: Duration = Duration::from_secs(8);
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 enum Request {
     Poll,
+    Manage,
     Logs { query: diagnostics::logs::Query },
     Status,
     Close,
@@ -64,6 +67,9 @@ fn pair(
 struct Host {
     expires: Instant,
     paused: bool,
+    managed: bool,
+    ai_allowed: bool,
+    revocation: u64,
     tasks: Tasks,
     review: review::Review,
     grant: Option<logs::Grant>,
@@ -74,6 +80,9 @@ impl Host {
         Self {
             expires: Instant::now() + lifetime,
             paused: false,
+            managed: false,
+            ai_allowed: false,
+            revocation: 0,
             tasks: Tasks::default(),
             review: review::Review::new(admin),
             grant: None,
@@ -82,14 +91,22 @@ impl Host {
 
     fn owner(&mut self, line: &str) -> bool {
         match line.trim() {
+            "ALLOW AI" if self.managed && !self.paused => self.ai_allowed = true,
+            "denyai" | "readonly" if self.managed => {
+                self.ai_allowed = false;
+                self.revocation += 1;
+                self.tasks.cancel_all();
+            }
             "pause" => {
                 self.paused = true;
+                self.ai_allowed = false;
+                self.revocation += 1;
                 self.review.revoke();
                 self.grant = None;
                 self.tasks.cancel_all();
             }
             "resume" => self.paused = false,
-            "review" if !self.paused => self.review.enabled = true,
+            "review" if !self.paused && !self.managed => self.review.enabled = true,
             "readonly" => {
                 self.review.revoke();
                 self.grant = None;
@@ -110,7 +127,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_cursor":true,"device_links":cfg!(windows),"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","managed":self.managed,"ai_allowed":self.ai_allowed,"revocation":self.revocation,"protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_cursor":true,"device_links":cfg!(windows),"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
@@ -119,6 +136,20 @@ impl Host {
                 json!({"event":"cancelling","id":id})
             }
             Request::Cancel { id } => json!({"event":"rejected","reason":"not_running","id":id}),
+            Request::Manage if !self.managed && self.tasks.status().is_empty() => {
+                self.managed = true;
+                self.review.revoke();
+                eprintln!(
+                    "Read-only tool session. AI access is OFF. Only after agreeing on the AI provider and sharing this session's filtered results, including cached data, type ALLOW AI. Type denyai to revoke, cancel work and clear cached results."
+                );
+                json!({"event":"managed"})
+            }
+            Request::Propose { .. } | Request::Confirm { .. } if self.managed => {
+                json!({"event":"rejected","reason":"unsupported"})
+            }
+            Request::Logs { ref query } if self.managed && query.messages => {
+                json!({"event":"rejected","reason":"unsupported"})
+            }
             _ if self.paused => json!({"event":"rejected","reason":"paused"}),
             Request::Logs { query } => self.logs(query),
             Request::Propose { line } => self.review.propose(line),
@@ -227,7 +258,7 @@ impl Host {
             };
             last = Instant::now();
             self.tasks.drain(&mut events);
-            let status_requested = matches!(request, Request::Status);
+            let status_requested = matches!(request, Request::Status | Request::Manage);
             if !matches!(request, Request::Status | Request::Poll) {
                 let pending = self.grant.is_some();
                 let reply = self.handle(request);

@@ -20,7 +20,7 @@ struct Row {
     result: Value,
 }
 
-fn reason(s: &str) -> &str {
+pub(crate) fn reason(s: &str) -> &str {
     match s {
         "timeout"
         | "access_denied"

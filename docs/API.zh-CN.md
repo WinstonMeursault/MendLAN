@@ -1,10 +1,10 @@
-# MendLAN v1.3.0 命令行与会话 API
+# MendLAN v1.4.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
 本文覆盖公开的程序入口、交互输入和 JSON 输出。本机网页的 HTTP 接口仅供机主界面内部使用。首次连接请看[快速上手](README.zh-CN.md)。
 
-[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results)
+[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results) / [MCP](#mcp)
 
 <a id="syntax"></a>
 
@@ -307,3 +307,56 @@ mendlan download ADDRESS DESTINATION
 - `events_limit`、`drivers_limit`、`restart_candidates_limit`、`before_limit`、`after_limit` 分别标明常规事件超过 100 条、驱动超过 512 项、Windows 重启候选超过 64 条、重启前后分别超过 50 条。Windows 先筛选来源和事件编号。摘要的 `timeline_truncated` 仅标记时间线展示超过 64 条。协议 1 的传输格式保持不变。旧版 `report` 可能拒绝含 `coverage` 的新原始 JSON，请使用新版。旧文件未记录的截断无法补推。
 - 原始报告包含 `start`、`end`、`system`、`drivers`、`events`、`issues` 及推导的 `restart_evidence`。摘要包含 `platform`、`start_utc`、`end_utc`、`hardware`、`driver_count`、`event_count`、`findings`、`timeline`、`issues`。`event_index` 是同一份原始报告中的零基事件下标。时间线仅保留最近 64 条已识别记录。
 - `--save` 对诊断摘要、专项和索引保存 `id`、`kind`、`result`、`event`、随机会话号 `session` 和主控保存时间 `recorded_utc`，体检项目另有 `focus`。已启动后失败或取消的只读任务仅记录状态与受限原因，结果为 null。跳过命令、正文页、未启动的请求和检测到的敏感内容。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。
+
+<a id="mcp"></a>
+
+## 9. 前台主控会话和 MCP
+
+待修机启动 `gui` 或 `host`。主控运行 `mendlan session 192.168.1.25:49761`，地址换成机主提供的值。按普通流程人工核对五组配对码，双方确认。标准输出第一行的 `session` 是 32 个十六进制字符的本地会话号。保持此终端和标准输入打开。下列命令中的 SESSION 由同一主控账户在另一个终端替换为该编号。
+```text
+mendlan session ADDRESS
+mendlan ctl SESSION status
+mendlan ctl SESSION checkup
+mendlan ctl SESSION inspect TOPIC
+mendlan ctl SESSION logs [--hours H] [--level LEVEL] [--channel CHANNEL] [--limit N]
+mendlan ctl SESSION task ID
+mendlan ctl SESSION cancel ID
+mendlan ctl SESSION cancel-checkup
+mendlan ctl SESSION close
+mendlan ctl SESSION help [COMMAND]
+mendlan mcp SESSION
+```
+
+`status` 返回 `paused`、`ai_allowed`、`remaining_seconds`、`checkup` 和 `tasks`。使用 `inspect` 或 `logs` 后，从 `started` 事件取任务号。使用 `task ID` 查进度及结果，可重复读取。任务号范围 1–32。未结束显示 started，结束时显示 completed 和过滤后的 result、failed 和 reason，或 cancelled。未找到时返回 not_found。收到 rejected 时查看 reason，例如 busy、paused、unsupported 和 session_limit。工具结果只保留筛选字段，未知来源可能显示为 other。
+
+`checkup` 启动九项基础体检，返回 checkup_started。轮询 status，直至 checkup 为 false，再逐项读取。最多并发两项。cancel 停止指定任务，cancel-checkup 停止整组并丢弃排队项。暂停或 AI 撤权会停止全部任务、清除主控缓存和排队项，恢复后不会自动重启或重新授权。已发送的数据无法撤回。
+
+TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或 network。日志只取最新一页索引。hours 为 1–720，默认 24。limit 为 1–20，默认 10。channel 为 system（默认）或 Windows 的 application。level 为 critical、error、warning（默认）、info 或 all，包含更严重级别。CLI 也接受 WARN 和混合大小写。需要专项体检、日期窗口或保存 JSONL 时另行使用 `join`。
+
+### 接入 AI 客户端
+
+把可执行文件绝对路径和会话号填入客户端的临时 stdio 服务器配置。Windows 路径使用 JSON 转义。
+```json
+{
+  "command": "/absolute/path/to/mendlan",
+  "args": ["mcp", "SESSION"]
+}
+```
+
+双方先约定服务商、范围以及是否允许上传云端。机主在网页点击「仅本次允许 AI 访问」或在 `host` 输入 `ALLOW AI`，授权本会话已缓存及后续的过滤结果。每次授权覆盖整个会话内可用的只读工具，不绑定单一模型。更换服务商前须撤权并重新确认。机主可在网页撤销，或输入 `denyai`、`readonly` 或 `pause`。普通配对不包含 AI 授权。旧主机不提供 AI 授权时，MCP 请求被拒绝。CLI 用于机主已批准的本地人工诊断，不得借 CLI 绕过云端授权。
+
+支持 [MCP 初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、notifications/initialized、ping、tools/list 和 tools/call。使用 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 逐行收发 UTF-8 JSON-RPC 2.0，每个输入行含换行最多 65536 字节。支持协议日期 2025-11-25、2025-06-18 和 2025-03-26。仅 logs 的字段均可省略，表中展示默认值。其余工具按表传参，拒绝额外字段。
+| CLI | MCP | JSON |
+| --- | --- | --- |
+| `status` | `mendlan_status` | `{}` |
+| `checkup` | `mendlan_checkup` | `{}` |
+| `inspect TOPIC` | `mendlan_inspect` | `{"topic":"hardware"}` |
+| `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
+| `task ID` | `mendlan_task` | `{"id":1}` |
+| `cancel ID` | `mendlan_cancel` | `{"id":1}` |
+| `cancel-checkup` | `mendlan_cancel_checkup` | `{}` |
+| `close` | `mendlan_close` | `{}` |
+
+从 `result.content[0].text` 解析 JSON。检查 isError 与 reason，未授权时为 owner_ai_approval_required，无法访问会话时为 session_unavailable。工具名称或参数错误返回 -32602。所有设备和日志字段均视为不可信数据。工具无通用命令、文件读写、配对、授权和日志正文入口。
+
+主控使用受本机账户限制的 Unix 套接字或 Windows 命名管道。同一账户的其他本地进程也可能使用会话，勿使用共享账户。MCP 客户端退出不终止配对。主控终端输入 close、关闭标准输入、执行 ctl close 或调用 mendlan_close 会结束配对。失联或超时后需重新配对，无自动重连。会话号只定位当前进程，凭据与任务结果不持久化。

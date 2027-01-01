@@ -17,6 +17,9 @@ pub(super) struct Checkup {
 }
 
 impl Checkup {
+    pub fn active(&self) -> bool {
+        self.total > 0
+    }
     pub fn input(&mut self, line: &str) -> Option<Request> {
         let line = line.trim();
         if line == "checkup" || line.starts_with("checkup ") {
