@@ -44,7 +44,19 @@ struct Row {
 
 pub(crate) fn reason(s: &str) -> &str {
     match s {
-        "timeout"
+        "显卡信息不可用" => "gpu_unavailable",
+        "驱动信息不可用" => "drivers_unavailable",
+        "驱动仅取前 512 项" => "drivers_limit",
+        "时间线仅展示最近 64 条已识别事件" => "timeline_limit",
+        "部分事件正文不可用" => "message_unavailable",
+        "系统信息不可用" => "system_unavailable",
+        "gpu_unavailable"
+        | "drivers_unavailable"
+        | "timeline_limit"
+        | "message_unavailable"
+        | "system_unavailable"
+        | "collection_timed_out"
+        | "timeout"
         | "access_denied"
         | "component_missing"
         | "unsupported"
