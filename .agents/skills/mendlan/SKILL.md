@@ -17,7 +17,9 @@ description: 使用 MendLAN 进行有人值守的局域网电脑诊断、解读�
 
 在同一前台进程中逐行输入 `diagnose 1`、`diagnose 24` 等必要范围，最多并发两项。诊断在待修端脱敏。解析逐行 JSON，记录任务号和各自采集窗口，按 `id` 匹配结果。用 `jobs` 查状态，按需 `cancel 任务号`，完成后 `close`。暂停、拒绝、超时或断开时停止相关操作，不自动重试或恢复授权。
 
-在 `join` 中输入 `capabilities`，核实协议和可用能力。v1.0 和 v1.1 返回 `protocol` 为 1。旧版缺少协议号时只用明确支持的功能，未知协议应停止并提示升级。检查 `inspect` 列表。优先用内置查询，单项用 `inspect 名称`，本机用 `mendlan inspect 名称`。黑屏或重启先看 `diagnose 24` 的 `timeline` 与 `crash` 的时间和错误检查码，再按需对照 `hardware`、`drivers` 或 `system`。卡顿可用 `performance` 和 `disk`，续航看 `battery`，`network` 仅统计地址类型。不要把单次负载、缺少 SMART、未发现转储或过滤后缺失的硬件名称当作排除故障的证据。
+在 `join` 中输入 `capabilities`，核实协议和可用能力。v1.0 至 v1.2 返回 `protocol` 为 1。旧版缺少协议号时只用明确支持的功能，未知协议应停止并提示升级。检查 `inspect` 列表。优先用内置查询，单项用 `inspect 名称`，本机用 `mendlan inspect 名称`。黑屏或重启先看 `diagnose 24` 的 `timeline` 与 `crash` 的时间和错误检查码，再按需对照 `hardware`、`drivers` 或 `system`。卡顿可用 `performance` 和 `disk`，续航看 `battery`，`network` 查看地址数量及网关和 DNS 配置状态。不要把单次负载、缺少 SMART、未发现转储或过滤后缺失的硬件名称当作排除故障的证据。
+
+v1.2 主控在授权覆盖所有相关只读项目时可用 `checkup` 做基础体检，或按症状选择 `checkup crash`、`checkup gpu`、`checkup slow`、`checkup battery`、`checkup disk`、`checkup network`、`checkup app`。等待 checkup_finished，核对 limited 和各项限制。需要停止时用 `cancel checkup`。配置状态不能证明外网可用，外部探测另行明确目标与授权。
 
 Windows 主机声明 device_links 时，仅在单次快照内按 disk_id、partition_ids 或 battery_id 关联记录。遇到缺失、歧义或设备变化时分开报告，不能按列表顺序或跨快照推断。
 
@@ -47,7 +49,7 @@ Windows 主机声明 device_links 时，仅在单次快照内按 disk_id、parti
 
 先读 `issues`，说明采集限制和实际 UTC 时间窗。按症状核对 `findings` 中的来源、编号、次数和最近记录时间，引用 `events[event_index]` 作为同一份原始数据内的零基下标。未保存原件就注明无法回查。摘要只包含预设类别，空列表无法排除故障。Kernel-Power 41 和 EventLog 6008 可能对应同一次异常关机，不能单独证明电源损坏。分开写明已观察事实、可能解释、待验证事项和下一步最小检查。未验证修复效果时明确说明。
 
-有原始文件时可用 `mendlan report "case.json" --format markdown` 生成可读报告。选择未占用的保存路径，分享前让机主复核。不要把两次采样说成同一份证据。
+v1.2 可对单次会话使用 `mendlan report case.jsonl --format summary`，旧版记录需先确认来源，不拼接多台记录。记录时间并非故障时间。将 guidance 作为筛查参考，单次采样不能证明原因。有原始文件时可用 `mendlan report "case.json" --format markdown` 生成可读报告。选择未占用的保存路径，分享前让机主复核。不要把两次采样说成同一份证据。
 
 ## 修改边界
 

@@ -2,9 +2,9 @@
 
 [English](../README.md) | [中文 API](API.zh-CN.md) | [English API](API.md) | [下载](https://github.com/WinstonMeursault/MendLAN/releases)
 
-面向现场维修的便携式局域网工具。v1.1 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
+面向现场维修的便携式局域网工具。v1.2 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
 
-从 [v1.1.0 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.1.0) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
+从 [v1.2.0 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.2.0) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
 
 ## 机主使用本机网页
 
@@ -17,7 +17,7 @@
 
 ## 一次配对，连续诊断
 
-双方使用 v1.1。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
+双方使用 v1.2。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
 
 1. 机主运行 `.\mendlan.exe host 192.168.1.25:49761 --minutes 30`。
 2. 维修人员运行 `./mendlan join 192.168.1.25:49761`。
@@ -37,7 +37,7 @@
 | `battery` | 电量、循环次数、设计和满充容量。单位见字段后缀，同一电池、同一单位才可比较。Windows 优先查看 batteries 中各临时编号对应的数据。没有电池可能返回 `no_data` |
 | `performance` | CPU、内存和磁盘吞吐快照。Mac 内存取 top 的近似值，磁盘取 iostat 首盘。各项分时采样，不能据此判断长期负载 |
 | `crash` | Windows 最近 720 小时最多 16 条 WER 系统错误检查记录，代码为十进制，另查默认位置的转储文件概况。Mac 统计系统诊断目录的 .panic，Linux 统计 /var/crash 下的 .crash。这些文件统计不受事件时间窗限制。不读文件内容、不返回文件名 |
-| `network` | 仅统计私有和链路本地 IPv4 地址数量，不返回地址，不探测其他设备 |
+| `network` | 统计接口和私有及链路本地 IPv4 地址数量，检查网关及 DNS 配置，不返回地址，不探测其他设备 |
 
 例如黑屏后重启，先输入 `diagnose 24` 和 `crash`。确认相关时间后再查 `hardware`、`drivers`。每次最多运行两项，按任务号关联结果。新查询单项预算 25 秒，结果上限 20 KiB。任务开始后机主可在网页查看类别并取消。
 
@@ -70,7 +70,7 @@ logs --channel application --source "Application Error" --id 1000 --hours 24
 
 ### 保存诊断结果
 
-主控运行 `./mendlan join 192.168.1.25:49761 --save case.jsonl`。配对后在主控本地新建文件，不覆盖已有文件。每行是一项成功的诊断摘要、专项查询或日志索引，含任务号、类别和结果。跳过命令、审批、日志正文页和失败任务。不要直接重定向整个会话来替代此选项，标准输出仍可能含敏感数据。JSONL 供逐行复核，不是 `report` 的原始报告输入。
+主控运行 `./mendlan join 192.168.1.25:49761 --save case.jsonl`。配对后在主控本地新建文件，不覆盖已有文件。逐项保存诊断摘要、专项查询及日志索引，含任务号、随机会话编号、保存时间和结果。失败与取消的只读任务仅保留状态及原因，跳过命令、审批和日志正文页。不要直接重定向整个会话来替代此选项，标准输出仍可能含敏感数据。在会话里输入 `checkup`，等到 `checkup_finished` 后可继续输入 `checkup gpu`。其他专项为 crash、slow、battery、disk、network 和 app。用 `cancel checkup` 停止整组。结束会话后执行 `./mendlan report case.jsonl > repair.md`，分享前复核。
 
 ### 会话内操作
 
@@ -119,15 +119,15 @@ umask 077
 ./mendlan report case.json > repair.md
 ```
 
-`report` 支持 8 MiB 以内的原始 JSON，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。另有 `timeline` 按 UTC 升序列出最近 64 条已识别记录，超过时在 `issues` 提示。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
+`report` 支持 8 MiB 以内的原始 JSON 或单次会话 JSONL，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。另有 `timeline` 按 UTC 升序列出最近 64 条已识别记录，超过时在 `issues` 提示。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.1.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.2.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.1.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.2.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -252,7 +252,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v1.1.0
+python3 -B scripts/package.py target/artifacts target/dist/v1.2.0
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。

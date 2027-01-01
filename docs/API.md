@@ -1,4 +1,4 @@
-# MendLAN v1.1.0 CLI and session API
+# MendLAN v1.2.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -73,15 +73,19 @@ mendlan inspect TOPIC
 
 - `diagnose` collects locally. `serve` waits for one diagnostic request. `--announce` makes it visible to plain `discover`. The operator runs `connect`. The owner may press Enter to revoke during collection. Network reports are limited to 4 MiB. H is 1–720 hours, default 24.
 - Both `diagnose` and `connect` default to **raw JSON**, including event messages. With `connect`, raw data crosses the network even if the operator formats it locally. Use attended `diagnose` to send only a summary.
-- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Session JSONL, summaries and Markdown are not valid inputs.
+- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Alternatively supply one JSONL file from `join --save`. Summaries and Markdown are not valid inputs.
 - `inspect` returns one JSON object with `topic`, `platform`, `collected_utc` and topic fields. Budget 25 seconds, maximum 20 KiB. Check `issue`, `issues`, missing and null values. A failed local query returns `topic` and `error` and exits nonzero.
 
 ```sh
 mendlan diagnose --hours 12 --format summary
 mendlan diagnose --hours 1 | mendlan report - --format markdown
 mendlan report case.json --format summary
+mendlan report case.jsonl > repair.md
+mendlan report case.jsonl --format summary
 mendlan inspect disk
 ```
+
+Use one session per JSONL file with up to 32 rows, at most 65535 bytes per line and a final newline. Duplicate IDs, mixed sessions, conflicting platforms, malformed records and detected sensitive data are rejected. Verify the origin of legacy files yourself. Same-platform legacy inputs cannot be attributed reliably. Summary JSON contains `platform`, `legacy_unverified` and file-ordered `records` with task ID, kind, focus, status, record time, filtered `data` and recomputed `guidance`. Unknown providers and limitations are grouped. Missing failures and timestamps are never inferred. Save time is distinct from incident time.
 
 For one remote report, start the first line on the owner and the second on the operator.
 
@@ -99,7 +103,7 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `battery` | Charge, cycle count, design and full capacities where available. Compare the same battery and units only. |
 | `performance` | CPU, memory and disk snapshot. Mac disk sampling uses the first disk. |
 | `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. Mac counts .panic files and Linux counts .crash files. No dump contents. |
-| `network` | Counts private and link-local IPv4 addresses. No peer probes. |
+| `network` | Counts interfaces, private and link-local IPv4 addresses. Reports gateway and DNS configuration flags without addresses or external probes. Unix gateway checks cover IPv4 only. |
 
 Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
 
@@ -172,6 +176,8 @@ After pairing, type one line at a time **without** the executable name. Keep std
 | Who | Line | Effect |
 | --- | --- | --- |
 | Both | `status`, `jobs` | Show remaining time, permissions, pending requests and task states. Completed results are delivered only once. |
+| Operator | `checkup [FOCUS]` | Start one read-only plan from the table below. |
+| Operator | `cancel checkup` | Drop queued steps and request cancellation of active plan tasks. |
 | Operator | `capabilities` | Same status event. Check `protocol`, `version`, `inspect` and `logs`. |
 | Operator | `diagnose`, `diagnose H` | Filtered summary, default 24 hours, 1–720. No raw mode or `--hours` here. |
 | Operator | `inspect TOPIC` or `TOPIC` | Any of the eight [snapshot names](#read), e.g. `disk`. |
@@ -184,6 +190,23 @@ After pairing, type one line at a time **without** the executable name. Keep std
 | Both | `close` | End the session. New connections need fresh pairing. |
 
 At most two tasks run concurrently and up to 32 can start per session. Busy requests are rejected immediately. Owner pause, revocation and cancellation run locally even while the peer is silent or a frame is incomplete. A task in `cancelling` is still stopping. Wait for `cancelled`. A failed task can carry a safe `reason` in `status.tasks`. Expiry, EOF or disconnection also ends the session. File transfer requires its own pairing. Protocol 1 supports optional capabilities. A v1 operator accepts legacy status without a version if the basic layout is valid. Unknown explicit revisions terminate the connection. Never infer operator permissions from a version number.
+
+### Checkups and focused plans
+
+Enter these lines in a v1.2 or newer `join` client. Run one plan at a time. Each step consumes a normal task slot. Keep stdin open until `checkup_finished`. Owner pause cancels running steps. Resume continues pending steps without retrying cancelled ones. Use `cancel ID` to stop a single task. Plans never propose commands, transfer files or request log text.
+
+| Input | Checks in order |
+| --- | --- |
+| `checkup` | system, hardware, disk, battery, performance, drivers, crash, network, diagnose 24 |
+| `checkup crash` | crash, diagnose 72, drivers |
+| `checkup gpu` | hardware, drivers, diagnose 48 |
+| `checkup slow` | performance, disk, hardware |
+| `checkup battery` | battery, performance |
+| `checkup disk` | disk, diagnose 72 |
+| `checkup network` | network, drivers |
+| `checkup app` | `logs --channel application --hours 24 --level info --id 1000,1001,1002 --limit 20`, crash, performance |
+
+The application channel is Windows-only. Unsupported checks are skipped. Check older hosts for missing capabilities. Configuration alone cannot confirm connectivity. The operator emits `checkup_started`, `checkup_progress` and `checkup_finished` with `focus` and `total`. Progress and final events include `finished` (ended or skipped), `limited` (partial, failed, cancelled or skipped) and `cancelled` (whole-plan cancellation requested). Completed steps include the task ID and `guidance` separating observations, hypotheses and suggestions. Screening thresholds include CPU ≥90%, free memory or volume space <10% and full battery capacity below 80% of design for the same battery. A single sample cannot establish a cause.
 
 <a id="approve"></a>
 
@@ -266,4 +289,4 @@ Illustrative events with shortened fields follow. Other tasks can complete betwe
 - In v1.0.1, raw reports, summaries and log pages add `coverage`. Read `source` (system, application, kernel or unknown), `from`, `to`, `count` (returned events, not total matches), `truncated` and `issues`. Reports also include `driver_count`. Absence of truncation does not imply access or complete retention. The top-level page `truncated` also flags other issues. Check `message_truncated` per excerpt.
 - `events_limit`, `drivers_limit`, `restart_candidates_limit`, `before_limit` and `after_limit` flag overflow beyond 100 regular events, 512 drivers, 64 Windows restart candidates and 50 rows on each side. Windows filters candidate sources and IDs first. `timeline_truncated` only describes the 64-row summary display. The v1 wire layout is unchanged. Use the new `report` to open raw JSON with `coverage`. Older readers may reject this field. When reading old files, unreported limits cannot be reconstructed.
 - A raw report contains `start`, `end`, `system`, `drivers`, `events`, `issues` and derived `restart_evidence`. A summary contains `platform`, `start_utc`, `end_utc`, `hardware`, `driver_count`, `event_count`, `findings`, `timeline` and `issues`. Each `event_index` refers to a zero-based row in that particular raw report. The timeline retains the latest 64 recognized rows.
-- `--save` writes `id`, `kind` and `result` for successful summaries, snapshots and log indexes. It excludes failed work, command output, log message pages and detected sensitive fields. Errors can stop saving while the session continues. Keep stderr visible. Raw stdout is more sensitive than this file. Filtered results can still identify a computer. Obtain separate consent before sharing with a cloud service.
+- `--save` writes `id`, `kind`, `result`, `event`, a random `session` ID and operator save time `recorded_utc` for summaries, snapshots and indexes. Plan tasks include `focus`. Failed and cancelled read-only tasks have a safe reason and null result. Commands, text pages, unstarted requests and detected sensitive data are excluded. Errors can stop saving while the session continues. Keep stderr visible. Raw stdout is more sensitive than this file. Filtered results can still identify a computer. Obtain separate consent before sharing with a cloud service.

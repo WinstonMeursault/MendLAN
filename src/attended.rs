@@ -1,5 +1,6 @@
 //! One foreground pairing. Each request doubles as a heartbeat, even while idle.
-mod export;
+mod checkup;
+pub(crate) mod export;
 pub mod gui;
 mod logs;
 mod review;
@@ -266,7 +267,7 @@ pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Resu
     let admin = privilege::elevated()?;
     let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
-        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, gateway and DNS configuration flags, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
         lifetime.as_secs() / 60
     );
     eprintln!(
@@ -377,20 +378,21 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
     let mut supports_logs = false;
     let mut supports_levels = false;
     let mut supports_cursor = false;
+    let mut batch = checkup::Checkup::default();
     let input = input();
     eprintln!(
-        "Session ready. Operator: diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
+        "Session ready. Operator: checkup [crash|gpu|slow|battery|disk|network|app] | cancel checkup | diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
     );
     loop {
         let request = if initial {
             Request::Status
         } else {
             match input.recv_timeout(POLL) {
-                Ok(line) => parse(&line).unwrap_or_else(|| {
+                Ok(line) => batch.input(&line).unwrap_or_else(|| {
                     eprintln!("Invalid action");
                     Request::Poll
                 }),
-                Err(mpsc::RecvTimeoutError::Timeout) => Request::Poll,
+                Err(mpsc::RecvTimeoutError::Timeout) => batch.next(),
                 Err(mpsc::RecvTimeoutError::Disconnected) => Request::Close,
             }
         };
@@ -406,17 +408,19 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
             Request::Logs { ref query }
                 if !supports_logs || (query.cursor.is_some() && !supports_cursor) =>
             {
-                println!(
-                    "{}",
-                    json!({"event":"rejected","reason":"unsupported","topic":"logs"})
-                );
+                let rejected = json!({"event":"rejected","reason":"unsupported","topic":"logs"});
+                println!("{rejected}");
+                if let Some(progress) = batch.observe(&rejected) {
+                    println!("{progress}");
+                }
                 Request::Poll
             }
             Request::Inspect { topic } if !available.iter().any(|name| name == topic.name()) => {
-                println!(
-                    "{}",
-                    json!({"event":"rejected","reason":"unsupported","topic":topic})
-                );
+                let rejected = json!({"event":"rejected","reason":"unsupported","topic":topic});
+                println!("{rejected}");
+                if let Some(progress) = batch.observe(&rejected) {
+                    println!("{progress}");
+                }
                 Request::Poll
             }
             other => other,
@@ -459,10 +463,13 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
             }
             writeln!(io::stdout(), "{event}")?;
             if let Some(file) = out.as_mut()
-                && let Err(e) = export::append(file, &event)
+                && let Err(e) = export::append(file, &event, batch.focus(&event))
             {
                 eprintln!("Stopped saving diagnostic results: {}", e.kind());
                 out = None;
+            }
+            if let Some(progress) = batch.observe(&event) {
+                println!("{progress}");
             }
             if event["event"] == "closed" {
                 return Ok(());

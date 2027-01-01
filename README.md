@@ -49,12 +49,12 @@ Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on 
 | --- | --- | --- |
 | Local inspection | `mendlan inspect disk`, `mendlan logs --hours 1` | Nothing is sent to a peer. |
 | Repeated checks | Owner `gui` or `host`, technician `join` | Filtered diagnostic results and event metadata. Each page of message excerpts needs separate consent. |
-| Save session results | `join ADDRESS --save case.jsonl` | Successful diagnostics and indexes are saved on the technician's computer. The file must be new. |
+| Save session results | `join ADDRESS --save case.jsonl` | Diagnostic results, indexes and safe failure reasons are saved on the technician's computer. The file must be new. |
 | One raw report | Owner `serve`, technician `connect` | Raw data reaches the technician even with `--format summary`. |
 | One file | `accept` with `upload`, or `offer` with `download` | One explicitly selected file per pairing. |
 | One approved command | `maintain` with `exec` | Both users review the exact command. Output is unredacted. |
 
-For an offline report, run `./mendlan diagnose --format markdown`. To convert an existing raw report, run `./mendlan report case.json`. The session JSONL file has a different format and cannot be passed to `report` in v1.1. See the [full command reference](docs/API.md) for filters, limits, approval prompts and output schemas.
+For an offline report, run `./mendlan diagnose --format markdown`. To convert an existing raw report, run `./mendlan report case.json`. For a case report, start `join ADDRESS --save case.jsonl`. Enter `checkup`, wait for `checkup_finished`, then try `checkup gpu` for display problems. Other focuses are `crash`, `slow`, `battery`, `disk`, `network` and `app`. Use `cancel checkup` to stop the plan. After `close`, run `./mendlan report case.jsonl > repair.md` or add `--format summary` for JSON. Review before sharing. See the [full command reference](docs/API.md) for filters, limits, approval prompts and output schemas.
 
 ## Privacy and troubleshooting
 
@@ -78,6 +78,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.1.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.2.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).

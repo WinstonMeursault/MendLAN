@@ -86,7 +86,7 @@ enum Action {
     Inspect { topic: diagnostics::inspect::Topic },
     /// Show the local build target
     Info,
-    /// Redact a saved diagnostic JSON file (use - for stdin)
+    /// Convert raw JSON or join --save JSONL (use - for stdin)
     Report {
         input: PathBuf,
         #[arg(long, value_enum, default_value = "markdown")]
@@ -220,7 +220,7 @@ fn main() -> io::Result<()> {
         Action::Offer { address, path } => files::run(address, &path, false, true)?,
         Action::Upload { address, path } => files::run(address, &path, true, true)?,
         Action::Download { address, path } => files::run(address, &path, true, false)?,
-        Action::Report { input, format } => report::load(&input)?.emit(Some(format))?,
+        Action::Report { input, format } => report::convert(&input, format)?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
         Action::Logs(query) => println!("{}", query.resolve()?.run(&|| false)?),
         Action::Inspect { topic } => match diagnostics::inspect::inspect(topic, &|| false) {

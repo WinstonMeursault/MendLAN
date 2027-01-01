@@ -101,6 +101,46 @@ use super::{
 };
 use serde_json::json;
 
+pub(super) fn network(data: &mut Value, _deadline: Instant, _cancel: &dyn Fn() -> bool) {
+    #[cfg(target_os = "linux")]
+    let (gateway, dns) = (
+        std::fs::read_to_string("/proc/net/route").map(|s| {
+            s.lines()
+                .any(|line| line.split_whitespace().nth(1) == Some("00000000"))
+        }),
+        std::fs::read_to_string("/etc/resolv.conf").map(|s| {
+            s.lines()
+                .any(|line| line.split_whitespace().next() == Some("nameserver"))
+        }),
+    );
+    #[cfg(target_os = "macos")]
+    let (gateway, dns) = {
+        let p = Probe {
+            deadline: _deadline,
+            cancelled: _cancel,
+        };
+        (
+            p.read("/usr/sbin/netstat", &["-rn", "-f", "inet"])
+                .map(|s| {
+                    s.lines()
+                        .any(|line| line.split_whitespace().next() == Some("default"))
+                }),
+            p.read("/usr/sbin/scutil", &["--dns"]).map(|s| {
+                s.lines()
+                    .any(|line| line.trim_start().starts_with("nameserver["))
+            }),
+        )
+    };
+    let mut issues = vec![];
+    for (name, flag) in [("gateway", gateway), ("dns", dns)] {
+        match flag {
+            Ok(value) => data[format!("{name}_configured")] = json!(value),
+            Err(_) => issues.push(format!("{name}_unavailable")),
+        }
+    }
+    data["issues"] = json!(issues);
+}
+
 pub(super) fn inspect(
     topic: Topic,
     deadline: Instant,
