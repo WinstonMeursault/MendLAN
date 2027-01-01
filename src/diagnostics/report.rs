@@ -1,6 +1,14 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
 mod case;
 pub mod offline;
+pub(crate) use case::reason as safe_reason;
+
+pub(crate) fn safe_result(data: &serde_json::Value) -> std::io::Result<serde_json::Value> {
+    if crate::attended::export::sensitive(data) {
+        return Err(invalid());
+    }
+    case::facts(data, 0)
+}
 use super::{Event, Report, hardware::Hardware};
 use serde::Serialize;
 use std::{

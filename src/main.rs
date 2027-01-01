@@ -51,6 +51,14 @@ enum Action {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+    /// Maintain a foreground read-only operator session for local tools
+    Session { address: SocketAddr },
+    /// Use an existing session from the same OS account
+    Ctl {
+        session: String,
+        #[command(subcommand)]
+        operation: attended::manager::Op,
+    },
     /// Review one proposed command locally
     Maintain {
         address: SocketAddr,
@@ -203,6 +211,10 @@ fn main() -> io::Result<()> {
             minutes,
             announce,
         } => attended::host(address, Duration::from_secs(minutes * 60), announce)?,
+        Action::Session { address } => attended::manager::open(address)?,
+        Action::Ctl { session, operation } => {
+            println!("{}", attended::manager::call(&session, operation)?)
+        }
         Action::Join { address, save } => attended::join(address, save.as_deref())?,
         Action::Maintain {
             address,

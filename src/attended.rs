@@ -3,6 +3,7 @@ mod checkup;
 pub(crate) mod export;
 pub mod gui;
 mod logs;
+pub mod manager;
 mod review;
 mod tasks;
 use crate::diagnostics::inspect::{Topic, inspect};
