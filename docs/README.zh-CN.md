@@ -2,15 +2,28 @@
 
 [English](../README.md) | [中文 API](API.zh-CN.md) | [English API](API.md) | [下载](https://github.com/WinstonMeursault/MendLAN/releases)
 
-面向现场维修的便携式局域网工具。v1.3 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
+面向现场维修的便携式局域网工具。v1.4 为 Windows、macOS 和 Linux 提供七个独立发布包。三端均可作为主控端和被控端。支持有人值守的限时会话，也保留单次诊断、文件传输和命令审批入口，无常驻服务。
 
-从 [v1.3.0 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.3.0) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
+从 [v1.4.0 发布页](https://github.com/WinstonMeursault/MendLAN/releases/tag/v1.4.0) 分别下载两台设备对应的压缩包，核对 SHA256SUMS 后解压。程序未做开发者证书签名或 Apple 公证。首次使用建议以普通用户运行，保留系统安全提示。适用平台与已知限制见下文「选择下载包」。
 
 ## 离线体检
 
 没有网络或不方便配对时，在本机网页点击「仅做本机体检」。查看九项检查结果，展开「查看完整导出内容」，核对后下载脱敏包。网页右上角可切换中英文，配色跟随系统。选择「清除并返回」会清除网页中的数据，下载文件仍保留。
 
 也可以在待修机运行 `./mendlan checkup`，仅将预览输出到终端。要导出同次采样的数据，运行 `./mendlan checkup --export "离线体检.jsonl"`。用机主同意的方式把文件交给维修人员，在主控机执行 `./mendlan report "离线体检.jsonl" > repair.md`。包中仍有硬件型号和时间，分享前请复核。
+
+## 跨工具使用同一次配对
+
+待修机打开网页或使用 `host`。主控执行 `mendlan session 地址:端口`，当面核对五组配对码并确认。保持终端开启，在同一账户的另一个终端中用输出的会话编号替换 SESSION。
+
+```sh
+mendlan ctl SESSION inspect hardware
+mendlan ctl SESSION status
+mendlan ctl SESSION task 1
+mendlan ctl SESSION close
+```
+
+接入 AI 时保留会话，在客户端使用 `mendlan mcp SESSION` 启动 stdio 服务。先和机主约定服务商与云端分享范围，再由机主在网页单独授权，或在 `host` 输入 `ALLOW AI`。机主可用 `denyai` 撤销。工具退出后配对仍然有效，结束配对或超时后编号失效。见[八个工具和配置示例](API.zh-CN.md#mcp)。
 
 ## 机主使用本机网页
 
@@ -23,7 +36,7 @@
 
 ## 一次配对，连续诊断
 
-双方使用 v1.3。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
+双方使用 v1.4。下面以 Windows 待修机和 Mac 主控为例。把示例地址换成待修机的实际局域网 IP，保持两端终端打开。
 
 1. 机主运行 `.\mendlan.exe host 192.168.1.25:49761 --minutes 30`。
 2. 维修人员运行 `./mendlan join 192.168.1.25:49761`。
@@ -127,13 +140,13 @@ umask 077
 
 `report` 支持 8 MiB 以内的原始 JSON、离线体检包或单次会话 JSONL，输入 `-` 可从标准输入读取。摘要和 Markdown 不能当作原始输入。预设规则覆盖异常重启、错误检查、硬件、显示、存储及部分内核事件。每组记录保留最近一条的 UTC 时间及原始 `events` 数组下标（从 0 开始）。另有 `timeline` 按 UTC 升序列出最近 64 条已识别记录，超过时在 `issues` 提示。缺少匹配记录无法证明设备正常；报告不自动认定故障根因或维修结果。
 
-项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.3.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
+项目内置 [MendLAN Skill](https://github.com/WinstonMeursault/MendLAN/blob/dev/.agents/skills/mendlan/SKILL.md)。在其他项目使用时，从 Release 下载 `MendLAN-v1.4.0-codex-skill.zip`，将解压出的 `mendlan` 文件夹放到该项目的 `.agents/skills/`。参阅 [Codex 技能目录](https://learn.chatgpt.com/docs/build-skills)。另行准备可信的 CLI 程序，并告知 Codex 其路径。获得机主云端分析许可后，可在该项目对话中使用以下请求。
 
 > $mendlan 请分析本地 case.json，只读取脱敏摘要，核对昨晚黑屏前后的事件并生成维修报告，不修改系统。
 
 ## 选择下载包
 
-在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.3.0-windows-arm64.zip`。
+在 [Releases](https://github.com/WinstonMeursault/MendLAN/releases) 下载与**当前这台电脑**匹配的压缩包。两台电脑可以使用不同架构。文件名形如 `MendLAN-v1.4.0-windows-arm64.zip`。
 
 | 系统 | 设备或系统类型 | 包名后缀 |
 | --- | --- | --- |
@@ -258,7 +271,7 @@ CI 中每个架构目标分别编译并运行测试。用 `python3 tests/loopbac
 
 ```sh
 gh run download <运行编号> -D target/artifacts
-python3 -B scripts/package.py target/artifacts target/dist/v1.3.0
+python3 -B scripts/package.py target/artifacts target/dist/v1.4.0
 ```
 
 脚本核对 PE、Mach-O 和 ELF 文件头，分别打包程序、许可证与使用说明，并生成 Codex Skill、对应源码包和 `SHA256SUMS`。下载后在同一目录运行 `shasum -a 256 -c SHA256SUMS`（macOS）或 `sha256sum -c SHA256SUMS`（Linux）可校验整套附件。Windows 可运行 `Get-FileHash .\文件名.zip -Algorithm SHA256` 对照单个摘要。
