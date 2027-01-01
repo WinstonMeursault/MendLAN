@@ -1,7 +1,7 @@
 //! Foreground operator session. Only this process owns the paired connection.
 use super::*;
 use crate::diagnostics::{
-    logs::{Channel, Level},
+    logs::{Index, Query},
     report,
 };
 use std::{
@@ -54,15 +54,11 @@ pub enum Op {
     /// Sample performance for 1-60 intervals
     Monitor(diagnostics::monitor::Plan),
     /// Request metadata only, never log messages
-    Logs {
-        #[arg(long,default_value_t=24,value_parser=clap::value_parser!(u16).range(1..=720))]
-        hours: u16,
-        #[arg(long, value_enum, ignore_case = true, default_value = "warning")]
-        level: Level,
-        #[arg(long, value_enum, default_value = "system")]
-        channel: Channel,
-        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u16).range(1..=20))]
-        limit: u16,
+    Logs(Index),
+    /// Continue the previous log task using its owner-issued cursor
+    LogsNext {
+        #[arg(value_parser=clap::value_parser!(u8).range(1..=32))]
+        id: u8,
     },
     /// Look up a task by ID
     Task {
@@ -144,6 +140,9 @@ struct Broker {
     remaining: u64,
     topics: Vec<String>,
     logs: bool,
+    log_cursor: bool,
+    log_levels: bool,
+    cursors: BTreeMap<u64, String>,
     monitor: bool,
     closed: bool,
 }
@@ -168,6 +167,8 @@ impl Broker {
             self.topics = serde_json::from_value(event["inspect"].clone()).unwrap_or_default();
             self.monitor = event["monitor"] == true;
             self.logs = event["logs"] == true;
+            self.log_cursor = event["log_cursor"] == true;
+            self.log_levels = event["log_levels"] == true;
             self.supports_manager = event["managed"].is_boolean();
             self.ai_allowed =
                 event["managed"] == true && event["ai_allowed"] == true && !self.paused;
@@ -175,6 +176,7 @@ impl Broker {
             if self.paused || revocation != self.revocation {
                 self.revocation = revocation;
                 self.tasks.clear();
+                self.cursors.clear();
                 self.batch = checkup::Checkup::default();
             }
         }
@@ -194,6 +196,7 @@ impl Broker {
                 if let Some(focus) = self.batch.focus(event) {
                     started["focus"] = json!(focus);
                 }
+                self.cursors.remove(&id);
                 self.tasks.insert(id, started.clone());
                 Ok(Some(started))
             }
@@ -209,6 +212,19 @@ impl Broker {
                         } else {
                             report::safe_result(&event["result"])?
                         };
+                        if kind == "logs" {
+                            let data = &event["result"];
+                            if self.log_cursor
+                                && data["query"]["messages"] == false
+                                && data["has_more"] == true
+                                && let Some(token) = data["next_cursor"]
+                                    .as_str()
+                                    .filter(|s| s.len() <= 1200 && s.is_ascii())
+                            {
+                                self.cursors.insert(id, token.to_owned());
+                            }
+                            row["next_available"] = json!(self.cursors.contains_key(&id));
+                        }
                     } else if state == "failed" {
                         row["reason"] = json!(report::safe_reason(
                             event["reason"].as_str().unwrap_or_default()
@@ -233,7 +249,12 @@ impl Broker {
         let supported = match &request {
             Request::Inspect { topic } => self.topics.iter().any(|name| name == topic.name()),
             Request::Monitor { .. } => self.monitor,
-            Request::Logs { query } => self.logs && !query.messages,
+            Request::Logs { query } => {
+                self.logs
+                    && !query.messages
+                    && (self.log_levels || !query.broad_level())
+                    && (self.log_cursor || query.cursor.is_none())
+            }
             Request::Manage
             | Request::Status
             | Request::Poll
@@ -278,11 +299,6 @@ impl Broker {
         let request = match op {
             Op::Cancel { id } | Op::Task { id } if !(1..=32).contains(&id) => {
                 return Ok(rejected("invalid_id"));
-            }
-            Op::Logs { hours, limit, .. }
-                if !(1..=720).contains(&hours) || !(1..=20).contains(&limit) =>
-            {
-                return Ok(rejected("invalid_log_query"));
             }
             Op::Status => {
                 let tasks: Vec<_> = self
@@ -335,20 +351,22 @@ impl Broker {
             }
             Op::Monitor(plan) => Request::Monitor { plan },
             Op::Inspect { topic } => Request::Inspect { topic },
-            Op::Logs {
-                hours,
-                level,
-                channel,
-                limit,
-            } => {
-                let level = level.to_possible_value().unwrap();
-                let channel = channel.to_possible_value().unwrap();
-                parse(&format!(
-                    "logs --hours {hours} --level {} --channel {} --limit {limit}",
-                    level.get_name(),
-                    channel.get_name()
-                ))
-                .ok_or(io::ErrorKind::InvalidInput)?
+            Op::Logs(index) => {
+                if !index.valid() {
+                    return Ok(rejected("invalid_log_query"));
+                }
+                Request::Logs {
+                    query: index.query(),
+                }
+            }
+            Op::LogsNext { id } => {
+                let Some(token) = self.cursors.get(&u64::from(id)) else {
+                    return Ok(rejected("no_next_page"));
+                };
+                let Ok(query) = Query::try_parse_from(["logs", "--cursor", token]) else {
+                    return Ok(rejected("invalid_log_query"));
+                };
+                Request::Logs { query }
             }
         };
         self.exchange(session, request)
@@ -430,6 +448,36 @@ mod tests {
         assert!(row.get("instructions").is_none() && row.get("next_cursor").is_none());
         assert!(!broker.closed);
         assert!(report::safe_result(&json!({"events":[{"message":"private"}]})).is_err());
+    }
+
+    #[test]
+    fn continuation_is_private_and_expires_on_revocation() {
+        let mut broker = Broker {
+            log_cursor: true,
+            ..Broker::default()
+        };
+        broker
+            .observe(&json!({"event":"started","kind":"logs","id":1}))
+            .unwrap();
+        let q = json!({"from":"2026-01-01T00:00:00Z","to":"2026-01-02T00:00:00Z","channel":"system","level":"error","id":[],"limit":1,"messages":false,"page":2});
+        let hex: String = q.to_string().bytes().map(|b| format!("{b:02x}")).collect();
+        let token = format!("{}.{hex}", "0".repeat(64));
+        broker
+            .observe(&json!({"event":"completed","kind":"logs","id":1,"result":{
+                "query":{"messages":false},"events":[],"has_more":true,"next_cursor":token
+            }}))
+            .unwrap();
+        assert_eq!(broker.tasks[&1]["next_available"], true);
+        assert!(!broker.tasks[&1].to_string().contains(&token));
+        let next = Query::try_parse_from(["logs", "--cursor", &broker.cursors[&1]])
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert_eq!(next.scope()["page"], 2);
+        assert_eq!(next.scope()["level"], "error");
+        assert_eq!(next.scope()["messages"], false);
+        broker.observe(&json!({"event":"status","remaining_seconds":10,"review":{"enabled":false},"tasks":[],"paused":false,"revocation":1})).unwrap();
+        assert!(broker.tasks.is_empty() && broker.cursors.is_empty());
     }
 
     #[test]

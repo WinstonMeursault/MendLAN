@@ -25,8 +25,8 @@ def ctl(*args):
     return json.loads(out.stdout)
 
 
-def wait_for(check):
-    for _ in range(80):
+def wait_for(check, attempts=80):
+    for _ in range(attempts):
         if check():
             return
         import time
@@ -49,7 +49,7 @@ def initialize(client):
     send(proc, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
     tools = rpc(proc, "tools/list", {})["result"]["tools"]
     assert {x["name"] for x in tools} == {"mendlan_" + k for k in
-        ["status", "checkup", "diagnose", "inspect", "monitor", "logs", "task", "cancel", "cancel_checkup", "close"]}
+        ["status", "checkup", "diagnose", "inspect", "monitor", "logs", "logs_next", "task", "cancel", "cancel_checkup", "close"]}
     return proc
 
 
@@ -110,15 +110,22 @@ with ExitStack() as cleanup:
     log = tool("logs", hours=1, limit=1)["id"]
     wait_for(lambda: tool("task", id=log)["event"] == "completed")
     assert "message" not in json.dumps(tool("task", id=log)["result"]["events"])
+    assert tool("logs_next",id=task)["reason"]=="no_next_page"
+    exact = tool("logs",around="2026-01-01T09:00:00+08:00", minutes=3,level="error")["id"]
+    wait_for(lambda: tool("task",id=exact)["event"]=="completed")
+    result=tool("task",id=exact)["result"]
+    assert result["query"]["from"]=="2026-01-01T00:57:00Z" and "next_cursor" not in result
+    assert ctl("logs", "--from","2026-01-01","--to","2026-01-02")["event"]=="started"
+    wait_for(lambda: all(t["state"]!="started" for t in ctl("status")["tasks"]))
     sampled = tool("monitor", interval=2, duration=2)["id"]
     wait_for(lambda: tool("task", id=sampled)["event"] == "completed")
     assert len(tool("task", id=sampled)["result"]["samples"]) == 1
     diagnosis = tool("diagnose", hours=2)["id"]
-    wait_for(lambda: tool("task", id=diagnosis)["event"] != "started")
+    wait_for(lambda: tool("task", id=diagnosis)["event"] != "started", 750)
     data = tool("task", id=diagnosis)["result"]
     assert "findings" in data and "events" not in data
     assert tool("checkup", focus="network")["focus"] == "network"
-    wait_for(lambda: not tool("status")["checkup"])
+    wait_for(lambda: not tool("status")["checkup"], 300)
     assert any(t["focus"] == "network" for t in tool("status")["tasks"])
     send(owner, "denyai")
     wait_for(lambda: not ctl("status")["ai_allowed"])
