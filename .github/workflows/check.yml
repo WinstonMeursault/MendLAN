@@ -73,6 +73,9 @@ jobs:
         if: matrix.artifact == 'windows-x86_64' || matrix.artifact == 'linux-x86_64' || matrix.artifact == 'macos-arm64'
         run: python3 tests/offline.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 6
+      - name: Verify bounded monitor and owner cancellation
+        run: python3 tests/monitor.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
+        timeout-minutes: 2
       - name: Verify foreground session and short-lived tools
         run: python3 tests/manager.py target/${{ matrix.target }}/release/mendlan${{ matrix.ext }}
         timeout-minutes: 3

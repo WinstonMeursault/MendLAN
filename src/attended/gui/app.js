@@ -14,7 +14,7 @@ function record(action) {
 const t = (zh, en) => document.documentElement.lang === "en" ? en : zh;
 
 function render(data, action) {
-  const labels = {logs:t("日志索引", "Log index"), log_messages:t("日志正文", "Log text"), command:t("命令", "Command"), diagnose:t("诊断", "Diagnosis"), system:t("系统版本", "System"), hardware:t("硬件", "Hardware"), drivers:t("驱动与设备", "Drivers and devices"), disk:t("磁盘", "Disk"), battery:t("电池", "Battery"), performance:t("性能", "Performance"), crash:t("崩溃记录", "Crashes"), network:t("网卡统计", "Network")};
+  const labels = {monitor:t("持续性能监控","Performance monitor"), logs:t("日志索引", "Log index"), log_messages:t("日志正文", "Log text"), command:t("命令", "Command"), diagnose:t("诊断", "Diagnosis"), system:t("系统版本", "System"), hardware:t("硬件", "Hardware"), drivers:t("驱动与设备", "Drivers and devices"), disk:t("磁盘", "Disk"), battery:t("电池", "Battery"), performance:t("性能", "Performance"), crash:t("崩溃记录", "Crashes"), network:t("网卡统计", "Network")};
   const endings = {
     ready: [t("开启现场协助", "Start a support session"), t("选择与维修端相同的网络，开始后将生成临时连接地址。", "Choose the network shared with the technician. Starting a session creates a temporary address.")],
     cancelled: [t("已取消等待", "Waiting cancelled"), t("本机已停止监听。需要协助时可重新开始。", "This computer has stopped listening. Start again when ready.")],

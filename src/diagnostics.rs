@@ -2,6 +2,7 @@ pub mod advice;
 mod hardware;
 pub mod inspect;
 pub mod logs;
+pub mod monitor;
 pub mod report;
 #[cfg(unix)]
 mod unix;

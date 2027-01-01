@@ -185,3 +185,57 @@ fn case_files_are_bounded_and_never_echo_untrusted_text() {
     let out = run(format!("{a}\n"), "summary");
     assert!(out.status.success() && String::from_utf8(out.stdout).unwrap().contains("timeout"));
 }
+
+#[test]
+fn monitor_timeline_preserves_gaps_peaks_and_utc_boundaries() {
+    let series = json!({"platform":"windows","gpu_provider":"none","start_utc":"2026-12-01T00:00:00Z",
+    "interval":2,"duration":6,"samples":[
+        {"offset_ms":0,"cost_ms":55,"cpu_percent":0.0},
+        {"offset_ms":2000,"cost_ms":0,"issue":"missed_slot"},
+        {"offset_ms":4050,"cost_ms":42,"cpu_percent":98.0}
+    ]});
+    let output = report(&series, "summary");
+    assert!(output.status.success());
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cpu = &data["performance_timeline"]["metrics"]["cpu_percent"];
+    assert_eq!(cpu["peak_utc"], "2026-12-01T00:00:04.05Z");
+    assert_eq!(cpu["chart"], "▁×█");
+    assert_eq!(cpu["missing"], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("monitor.jsonl");
+    let a = json!({"id":1,"kind":"monitor","result":series});
+    let b = json!({"id":2,"kind":"logs","result":{"query":{"messages":false},"events":[
+        {"time":"2026-12-01T08:00:02+08:00","source":"Display","id":4101},
+        {"time":"2026-12-01T00:00:06Z","source":"private","id":10}
+    ]}});
+    let c = json!({"id":3,"kind":"diagnose","result":{"platform":"Windows","findings":[],"timeline":[
+        {"utc":"2026-12-01T00:00:04Z","source":"nvlddmkm","id":153}
+    ]}});
+    std::fs::write(&file, format!("{a}\n{b}\n{c}\n")).unwrap();
+    let run = |fmt| {
+        Command::new(env!("CARGO_BIN_EXE_mendlan"))
+            .arg("report")
+            .arg(&file)
+            .args(["--format", fmt])
+            .output()
+            .unwrap()
+    };
+    let data: Value = serde_json::from_slice(&run("summary").stdout).unwrap();
+    let markers = &data["records"][0]["performance_timeline"]["events"];
+    assert_eq!(markers.as_array().unwrap().len(), 2);
+    assert_eq!(markers[0]["slot"], 1);
+    assert_eq!(markers[1]["slot"], 2);
+    let md = String::from_utf8(run("markdown").stdout).unwrap();
+    assert!(
+        md.contains("▁×█") && md.contains("4101") && md.contains("因果") && !md.contains("private")
+    );
+    for bad in [
+        json!({"offset_ms":0,"cost_ms":0,"cpu_percent":101}),
+        json!({"offset_ms":2300,"cost_ms":1}),
+        json!({"offset_ms":0,"cost_ms":0,"message":"private"}),
+    ] {
+        let mut invalid = series.clone();
+        invalid["samples"][0] = bad;
+        assert!(!report(&invalid, "summary").status.success());
+    }
+}

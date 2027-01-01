@@ -32,6 +32,7 @@ const SILENCE: Duration = Duration::from_secs(8);
 enum Request {
     Poll,
     Manage,
+    Monitor { plan: diagnostics::monitor::Plan },
     Logs { query: diagnostics::logs::Query },
     Status,
     Close,
@@ -127,7 +128,7 @@ impl Host {
     }
 
     fn status(&self) -> Value {
-        json!({"event":"status","managed":self.managed,"ai_allowed":self.ai_allowed,"revocation":self.revocation,"protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"logs":true,"log_levels":true,"log_cursor":true,"device_links":cfg!(windows),"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
+        json!({"event":"status","managed":self.managed,"ai_allowed":self.ai_allowed,"revocation":self.revocation,"protocol":PROTOCOL,"version":env!("CARGO_PKG_VERSION"),"monitor":true,"logs":true,"log_levels":true,"log_cursor":true,"device_links":cfg!(windows),"log_request":self.log_status(),"inspect":Topic::value_variants(),"paused":self.paused,"review":self.review.status(),"tasks":self.tasks.status(),"remaining_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})
     }
 
     fn handle(&mut self, req: Request) -> Value {
@@ -151,6 +152,17 @@ impl Host {
                 json!({"event":"rejected","reason":"unsupported"})
             }
             _ if self.paused => json!({"event":"rejected","reason":"paused"}),
+            Request::Monitor { plan } => {
+                if !plan.valid() {
+                    return json!({"event":"rejected","reason":"invalid_monitor"});
+                }
+                eprintln!(
+                    "Read-only monitoring requested for {} s, every {} s",
+                    plan.duration, plan.interval
+                );
+                self.tasks
+                    .start("monitor", self.expires, move |cancel| plan.run(cancel))
+            }
             Request::Logs { query } => self.logs(query),
             Request::Propose { line } => self.review.propose(line),
             Request::Confirm { ticket, admin } => {
@@ -298,7 +310,7 @@ pub fn host(address: SocketAddr, lifetime: Duration, announce: bool) -> io::Resu
     let admin = privilege::elevated()?;
     let socket = listen_with(address, announce.then_some(crate::discovery::Kind::Session))?;
     eprintln!(
-        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance, network counts, gateway and DNS configuration flags, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
+        "Attended session for up to {} minutes. Allow repeated redacted diagnostic summaries including hardware, drivers, device issues, storage, battery, performance (including bounded CPU, memory, disk and optional GPU sensor sampling for up to 60 minutes), network counts, gateway and DNS configuration flags, crash metadata and event times (1-720 h). Also allows system/application event metadata for selected windows up to 30 days each. Message text requires separate consent per page. Keep this console open.",
         lifetime.as_secs() / 60
     );
     eprintln!(
@@ -332,6 +344,11 @@ fn parse(line: &str) -> Option<Request> {
         mendlan::approval::validate(text).ok()?;
         return Some(Request::Propose {
             line: text.to_string(),
+        });
+    }
+    if line.split_whitespace().next() == Some("monitor") {
+        return Some(Request::Monitor {
+            plan: diagnostics::monitor::Plan::try_parse_from(line.split_whitespace()).ok()?,
         });
     }
     if line.split_whitespace().next() == Some("logs") {
@@ -406,13 +423,14 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
     let mut out = None;
     let mut initial = true;
     let mut available = Vec::<String>::new();
+    let mut supports_monitor = false;
     let mut supports_logs = false;
     let mut supports_levels = false;
     let mut supports_cursor = false;
     let mut batch = checkup::Checkup::default();
     let input = input();
     eprintln!(
-        "Session ready. Operator: checkup [crash|gpu|slow|battery|disk|network|app] | cancel checkup | diagnose [HOURS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
+        "Session ready. Operator: checkup [crash|gpu|slow|battery|disk|network|app] | cancel checkup | diagnose [HOURS] | monitor [OPTIONS] | logs [OPTIONS] | inspect TOPIC | capabilities | jobs | cancel ID | exec LINE | close"
     );
     loop {
         let request = if initial {
@@ -428,6 +446,13 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
             }
         };
         let request = match request {
+            Request::Monitor { .. } if !supports_monitor => {
+                println!(
+                    "{}",
+                    json!({"event":"rejected","reason":"unsupported","topic":"monitor"})
+                );
+                Request::Poll
+            }
             Request::Logs { ref query }
                 if supports_logs && !supports_levels && query.broad_level() =>
             {
@@ -476,6 +501,7 @@ pub fn join(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<(
                     out = save.map(export::create).transpose()?;
                     initial = false;
                 }
+                supports_monitor = event["monitor"] == true;
                 supports_logs = event["logs"] == true;
                 supports_levels = event["log_levels"] == true;
                 supports_cursor = event["log_cursor"] == true;

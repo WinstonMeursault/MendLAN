@@ -32,6 +32,12 @@ fn tools() -> Value {
             vec!["topic"],
         ),
         (
+            "monitor",
+            "Sample performance over 1-60 whole intervals. Duration must be a multiple of interval. Returns a task ID.",
+            json!({"interval":{"type":"integer","minimum":2,"maximum":60,"default":2},"duration":{"type":"integer","minimum":2,"maximum":3600,"default":120}}),
+            vec![],
+        ),
+        (
             "logs",
             "Start a bounded log index query. No messages. Application requires Windows.",
             json!({

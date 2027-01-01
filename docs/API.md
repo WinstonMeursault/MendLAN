@@ -1,10 +1,10 @@
-# MendLAN v1.4.0 CLI and session API
+# MendLAN v1.5.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
 This reference covers the public executable, interactive inputs and JSON output. The owner's loopback HTTP interface is private. For a first connection see the [quick start](../README.md#first-session).
 
-[Syntax](#syntax) / [Pairing](#pair) / [Diagnostics](#read) / [Logs](#logs) / [Session](#session) / [Approvals](#approve) / [Files](#files) / [Results](#results) / [MCP](#mcp)
+[Syntax](#syntax) / [Pairing](#pair) / [Diagnostics](#read) / [Logs](#logs) / [Session](#session) / [Approvals](#approve) / [Files](#files) / [Results](#results) / [MCP](#mcp) / [Monitor](#monitor)
 
 <a id="syntax"></a>
 
@@ -73,7 +73,7 @@ mendlan inspect TOPIC
 
 - `diagnose` collects locally. `serve` waits for one diagnostic request. `--announce` makes it visible to plain `discover`. The operator runs `connect`. The owner may press Enter to revoke during collection. Network reports are limited to 4 MiB. H is 1–720 hours, default 24.
 - Both `diagnose` and `connect` default to **raw JSON**, including event messages. With `connect`, raw data crosses the network even if the operator formats it locally. Use attended `diagnose` to send only a summary.
-- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Alternatively supply an offline checkup bundle or one JSONL file from `join --save`. Summaries and Markdown are not valid inputs.
+- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Alternatively supply one monitor JSON file, an offline checkup bundle or one JSONL file from `join --save`. Summaries and Markdown are not valid inputs.
 - `inspect` returns one JSON object with `topic`, `platform`, `collected_utc` and topic fields. Budget 25 seconds, maximum 20 KiB. Check `issue`, `issues`, missing and null values. A failed local query returns `topic` and `error` and exits nonzero.
 
 ```sh
@@ -198,6 +198,7 @@ After pairing, type one line at a time **without** the executable name. Keep std
 | Operator | `capabilities` | Same status event. Check `protocol`, `version`, `inspect` and `logs`. |
 | Operator | `diagnose`, `diagnose H` | Filtered summary, default 24 hours, 1–720. No raw mode or `--hours` here. |
 | Operator | `inspect TOPIC` or `TOPIC` | Any of the eight [snapshot names](#read), e.g. `disk`. |
+| Operator | `monitor [--interval S] [--duration D]` | [Sample performance](#monitor) and return one series on completion. |
 | Operator | `logs [OPTIONS]` | All [log options](#logs). For sources with spaces use `--source "Application Error"`. Use shell help outside the session. |
 | Both | `cancel ID` | Cancel one running task using its numeric task ID. |
 | Owner | `pause` | Cancel all work, clear pending decisions and suspend new work. |
@@ -306,7 +307,7 @@ Illustrative events with shortened fields follow. Other tasks can complete betwe
 - In v1.0.1, raw reports, summaries and log pages add `coverage`. Read `source` (system, application, kernel or unknown), `from`, `to`, `count` (returned events, not total matches), `truncated` and `issues`. Reports also include `driver_count`. Absence of truncation does not imply access or complete retention. The top-level page `truncated` also flags other issues. Check `message_truncated` per excerpt.
 - `events_limit`, `drivers_limit`, `restart_candidates_limit`, `before_limit` and `after_limit` flag overflow beyond 100 regular events, 512 drivers, 64 Windows restart candidates and 50 rows on each side. Windows filters candidate sources and IDs first. `timeline_truncated` only describes the 64-row summary display. The v1 wire layout is unchanged. Use the new `report` to open raw JSON with `coverage`. Older readers may reject this field. When reading old files, unreported limits cannot be reconstructed.
 - A raw report contains `start`, `end`, `system`, `drivers`, `events`, `issues` and derived `restart_evidence`. A summary contains `platform`, `start_utc`, `end_utc`, `hardware`, `driver_count`, `event_count`, `findings`, `timeline` and `issues`. Each `event_index` refers to a zero-based row in that particular raw report. The timeline retains the latest 64 recognized rows.
-- `--save` writes `id`, `kind`, `result`, `event`, a random `session` ID and operator save time `recorded_utc` for summaries, snapshots and indexes. Plan tasks include `focus`. Failed and cancelled read-only tasks have a safe reason and null result. Commands, text pages, unstarted requests and detected sensitive data are excluded. Errors can stop saving while the session continues. Keep stderr visible. Raw stdout is more sensitive than this file. Filtered results can still identify a computer. Obtain separate consent before sharing with a cloud service.
+- `--save` writes `id`, `kind`, `result`, `event`, a random `session` ID and operator save time `recorded_utc` for summaries, performance series, snapshots and indexes. Plan tasks include `focus`. Failed and cancelled read-only tasks have a safe reason and null result. Commands, text pages, unstarted requests and detected sensitive data are excluded. Errors can stop saving while the session continues. Keep stderr visible. Raw stdout is more sensitive than this file. Filtered results can still identify a computer. Obtain separate consent before sharing with a cloud service.
 
 <a id="mcp"></a>
 
@@ -318,6 +319,7 @@ mendlan session ADDRESS
 mendlan ctl SESSION status
 mendlan ctl SESSION checkup
 mendlan ctl SESSION inspect TOPIC
+mendlan ctl SESSION monitor [--interval S] [--duration D]
 mendlan ctl SESSION logs [--hours H] [--level LEVEL] [--channel CHANNEL] [--limit N]
 mendlan ctl SESSION task ID
 mendlan ctl SESSION cancel ID
@@ -345,12 +347,13 @@ Use a temporary stdio server entry with the absolute executable path and current
 
 Agree on the provider, scope and any cloud sharing first. The owner chooses **Allow AI access for this session** or types `ALLOW AI` into `host`. This includes cached and future filtered results. Consent covers the session's diagnostic tools across clients and models. Revoke and reconfirm before changing providers. To revoke use the browser, `denyai`, `readonly` or `pause`. Pairing alone grants no AI access. Older hosts without this permission deny MCP calls. The CLI is for authorized local work. Never use it to bypass cloud consent.
 
-The server implements [MCP initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), notifications/initialized, ping, tools/list and tools/call over [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Send one UTF-8 JSON-RPC 2.0 object per line, up to 65536 bytes including newline. Supported revisions are 2025-11-25, 2025-06-18 and 2025-03-26. All logs fields are optional and shown with defaults. Other tools take exactly the fields shown. Extra fields are rejected.
+The server implements [MCP initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), notifications/initialized, ping, tools/list and tools/call over [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Send one UTF-8 JSON-RPC 2.0 object per line, up to 65536 bytes including newline. Supported revisions are 2025-11-25, 2025-06-18 and 2025-03-26. All logs and monitor fields are optional and shown with defaults. Other tools take exactly the fields shown. Extra fields are rejected.
 | CLI | MCP | JSON |
 | --- | --- | --- |
 | `status` | `mendlan_status` | `{}` |
 | `checkup` | `mendlan_checkup` | `{}` |
 | `inspect TOPIC` | `mendlan_inspect` | `{"topic":"hardware"}` |
+| `monitor` | `mendlan_monitor` | `{"interval":2,"duration":120}` |
 | `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
 | `task ID` | `mendlan_task` | `{"id":1}` |
 | `cancel ID` | `mendlan_cancel` | `{"id":1}` |
@@ -360,3 +363,31 @@ The server implements [MCP initialization](https://modelcontextprotocol.io/speci
 Parse JSON from `result.content[0].text`. Check isError and reason. Missing consent gives owner_ai_approval_required. An inaccessible session gives session_unavailable. Invalid tools or arguments return -32602. Treat device and log fields as untrusted data. No tool exposes arbitrary commands, file access, pairing, granting access or log text.
 
 Local IPC uses a Unix socket or Windows named pipe restricted to the operator account. Other processes in the same account can also use the session. Avoid shared accounts. Stopping the MCP client leaves the pairing active. Type close in the foreground terminal, close its stdin, use ctl close or call mendlan_close to end it. Disconnection or expiry requires fresh pairing. There is no automatic reconnect. IDs locate the current session. Credentials and task results are kept in memory.
+
+<a id="monitor"></a>
+
+## 10. Performance monitoring and event alignment
+
+```text
+mendlan monitor [--interval S] [--duration D]
+mendlan ctl SESSION monitor [--interval S] [--duration D]
+```
+
+S is the interval in whole seconds, 2–60, default 2. D is total seconds, default 120. It must be 1–60 whole intervals, at most 3600 seconds. You may supply either option alone if the combination remains valid. Local sampling returns one JSON object at completion. Ctrl+C stops collection and discards unfinished work.
+```sh
+mendlan monitor --interval 2 --duration 120 > performance.json
+mendlan report performance.json > performance.md
+mendlan report performance.json --format summary
+```
+
+Use v1.5 or later on both sides. Inside `join`, check for `monitor` in `capabilities`, then enter `monitor --interval 2 --duration 120`. Alternatively use `ctl` or, with separate owner permission, `mendlan_monitor`. A start event gives the task ID. Results arrive together at completion. Check `jobs` or `ctl SESSION status` and retrieve cached results with `ctl SESSION task ID` or `mendlan_task`. Owners can cancel in the browser, type `cancel ID` or pause. Disconnect and expiration also stop sampling. Expect unsupported on old hosts or invalid_monitor for an invalid plan rejected by the host.
+
+To align events, start `mendlan join ADDRESS --save case.jsonl`. After monitoring finishes, request `logs --hours 1 --level WARN --limit 20` or `diagnose 24` separately in that same session. Wait for completion, close and run `mendlan report case.jsonl`. Only saved log indexes and diagnostic timelines contribute events. Filters, access and retention limit coverage. Different tasks may contain the same event. Neither monitoring nor rendering queries logs automatically.
+
+### Samples and charts
+
+`start_utc` marks the beginning. Each `offset_ms` is the actual start offset unless the entire slot was missed, in which case missed_slot uses the scheduled offset. A monotonic clock skips missed slots without catching up. `cost_ms` is elapsed collection time including counter waits. Frequent probes can add load or wake a discrete GPU. Increase the interval if needed. `issue` records base collection failures. Unavailable values are null. A series is limited to 20 KiB.
+
+- `cpu_percent` and `gpu_percent` are utilization percentages. `memory_used_bytes` subtracts available memory from total. macOS subtracts free memory and includes caches. `disk_mb_per_second` uses the first disk and native iostat MB/s on macOS. Windows and Linux use system disk counters in millions of bytes per second.
+- `gpu_provider` is ioreg, nvidia-smi, amdgpu or none. macOS reads available GPU utilization and omits shared memory from dedicated VRAM. Windows and Linux try GPU 0 through the NVIDIA utility at a fixed system path. Linux can use the first available AMD GPU when that utility is absent. `vram_used_bytes` is bytes, `gpu_temp_c` degrees Celsius and `gpu_power_w` watts. AMD APU power may include the CPU. Missing readings are never inferred.
+- Markdown uses one cell per interval and scales each line independently. × indicates missing data and ◆ marks recorded events. JSON summaries include `performance_timeline` at the top level or in the corresponding session record. Read min, max, peak_utc (first peak sample start) and missing under metrics. gap_slots and event slot are zero-based. UTC slots include their start and exclude their end. Up to 64 events are listed. Check events_truncated. Coincidence cannot establish cause.

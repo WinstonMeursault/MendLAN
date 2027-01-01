@@ -49,6 +49,18 @@ For errors and more severe events use `logs --hours 6 --level ERROR`. Levels acc
 
 Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on a headless computer. Both terminal users type `YES` after checking the code. The owner can type `pause`, `resume` or `close`. Local cancellation no longer waits for a complete network request. Wait for the task to stop before assuming cancellation has finished. Closing or refreshing the browser, or losing its heartbeat for about 15 seconds, ends browser control. Reconnecting requires fresh pairing.
 
+## Investigate intermittent slowdowns
+
+Start a sample run on the affected computer and reproduce the slowdown. The defaults collect one reading every two seconds for two minutes.
+
+```sh
+mendlan monitor --interval 2 --duration 120 > performance.json
+mendlan report performance.json > performance.md
+mendlan report performance.json --format summary
+```
+
+In a paired session use `monitor --interval 2 --duration 120`. Use `join --save` and request an event index in the same session to align recorded events with the charts. See [sampling limits and platform notes](docs/API.md#monitor).
+
 ## Keep a session open for local tools
 
 Start `mendlan session ADDRESS` on the technician's computer and confirm the pairing in person. Keep the terminal open. In a second terminal on the same account, replace SESSION with the printed ID.
@@ -60,7 +72,7 @@ mendlan ctl SESSION task 1
 mendlan ctl SESSION close
 ```
 
-For an MCP client, keep the session open and use `mendlan mcp SESSION` over stdio. Agree on the AI provider and cloud sharing separately. The owner can then allow AI access in the browser or type `ALLOW AI` in the host console. Use `denyai` to revoke. The eight [diagnostic tools](docs/API.md#mcp) cannot execute commands, transfer files or request log text.
+For an MCP client, keep the session open and use `mendlan mcp SESSION` over stdio. Agree on the AI provider and cloud sharing separately. The owner can then allow AI access in the browser or type `ALLOW AI` in the host console. Use `denyai` to revoke. The nine [diagnostic tools](docs/API.md#mcp) cannot execute commands, transfer files or request log text.
 
 ## Choose the right data path
 
@@ -97,6 +109,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.4.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.5.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).

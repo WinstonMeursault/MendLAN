@@ -90,6 +90,8 @@ enum Action {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=15))]
         seconds: u64,
     },
+    /// Sample local performance for a finite period, emitting JSON at completion
+    Monitor(diagnostics::monitor::Plan),
     /// Query event metadata in a bounded time window
     Logs(diagnostics::logs::Query),
     /// Read one local diagnostic snapshot without collecting a full report
@@ -244,6 +246,17 @@ fn main() -> io::Result<()> {
         Action::Checkup { export } => report::offline::run(export.as_deref())?,
         Action::Report { input, format } => report::convert(&input, format)?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
+        Action::Monitor(plan) => {
+            use std::sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            ctrlc::set_handler(move || flag.store(true, Ordering::Release))
+                .map_err(io::Error::other)?;
+            println!("{}", plan.run(&|| stop.load(Ordering::Acquire))?);
+        }
         Action::Logs(query) => println!("{}", query.resolve()?.run(&|| false)?),
         Action::Inspect { topic } => match diagnostics::inspect::inspect(topic, &|| false) {
             Ok(data) => println!("{data}"),

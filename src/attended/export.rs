@@ -69,13 +69,15 @@ pub(super) fn append(save: &mut Save, event: &Value, focus: Option<&str>) -> io:
         return Ok(());
     }
     let allowed = match kind {
+        "monitor" => diagnostics::monitor::checked(result).is_ok(),
         "logs" => result["query"]["messages"] == false && result["events"].is_array(),
         "diagnose" => result["findings"].is_array() && result.get("events").is_none(),
         other => Topic::from_str(other, false).is_ok() && result["topic"] == other,
     };
     let allowed = allowed
         || (failed
-            && (matches!(kind, "logs" | "diagnose") || Topic::from_str(kind, false).is_ok()));
+            && (matches!(kind, "logs" | "diagnose" | "monitor")
+                || Topic::from_str(kind, false).is_ok()));
     if allowed && sensitive(result) {
         eprintln!("Skipped diagnostic task {id}: unexpected sensitive fields.");
         return Ok(());

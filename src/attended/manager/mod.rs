@@ -28,6 +28,8 @@ pub enum Op {
     Checkup,
     /// Request a read-only snapshot
     Inspect { topic: Topic },
+    /// Sample performance for 1-60 intervals
+    Monitor(diagnostics::monitor::Plan),
     /// Request metadata only, never log messages
     Logs {
         #[arg(long,default_value_t=24,value_parser=clap::value_parser!(u16).range(1..=720))]
@@ -119,6 +121,7 @@ struct Broker {
     remaining: u64,
     topics: Vec<String>,
     logs: bool,
+    monitor: bool,
     closed: bool,
 }
 
@@ -140,6 +143,7 @@ impl Broker {
                 .as_u64()
                 .ok_or(io::ErrorKind::InvalidData)?;
             self.topics = serde_json::from_value(event["inspect"].clone()).unwrap_or_default();
+            self.monitor = event["monitor"] == true;
             self.logs = event["logs"] == true;
             self.supports_manager = event["managed"].is_boolean();
             self.ai_allowed =
@@ -160,7 +164,7 @@ impl Broker {
         match state {
             "started"
                 if (1..=32).contains(&id)
-                    && (matches!(kind, "logs" | "diagnose")
+                    && (matches!(kind, "logs" | "diagnose" | "monitor")
                         || Topic::from_str(kind, false).is_ok()) =>
             {
                 let started = json!({"event":"started","id":id,"kind":kind});
@@ -174,7 +178,11 @@ impl Broker {
                 {
                     row["event"] = json!(state);
                     if state == "completed" {
-                        row["result"] = report::safe_result(&event["result"])?;
+                        row["result"] = if kind == "monitor" {
+                            diagnostics::monitor::checked(&event["result"])?
+                        } else {
+                            report::safe_result(&event["result"])?
+                        };
                     } else if state == "failed" {
                         row["reason"] = json!(report::safe_reason(
                             event["reason"].as_str().unwrap_or_default()
@@ -187,7 +195,7 @@ impl Broker {
             "rejected" => Ok(Some(rejected(match event["reason"].as_str() {
                 Some(
                     v @ ("busy" | "paused" | "session_limit" | "not_running" | "unsupported"
-                    | "invalid_log_query"),
+                    | "invalid_monitor" | "invalid_log_query"),
                 ) => v,
                 _ => "rejected",
             }))),
@@ -198,6 +206,7 @@ impl Broker {
     fn exchange(&mut self, session: &mut Session, request: Request) -> io::Result<Value> {
         let supported = match &request {
             Request::Inspect { topic } => self.topics.iter().any(|name| name == topic.name()),
+            Request::Monitor { .. } => self.monitor,
             Request::Logs { query } => self.logs && !query.messages,
             Request::Manage
             | Request::Status
@@ -278,6 +287,7 @@ impl Broker {
                     .input(if start { "checkup" } else { "cancel checkup" });
                 return Ok(json!({"event":if start{"checkup_started"}else{"checkup_cancelling"}}));
             }
+            Op::Monitor(plan) => Request::Monitor { plan },
             Op::Inspect { topic } => Request::Inspect { topic },
             Op::Logs {
                 hours,
