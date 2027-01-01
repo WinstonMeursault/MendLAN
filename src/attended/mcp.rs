@@ -21,8 +21,14 @@ fn tools() -> Value {
         ),
         (
             "checkup",
-            "Start nine read-only checks. Poll status and fetch each task by ID.",
-            json!({}),
+            "Start a basic or focused plan. Poll status for task IDs and focus.",
+            json!({"focus":{"type":"string","enum":manager::Focus::value_variants(),"default":"basic"}}),
+            vec![],
+        ),
+        (
+            "diagnose",
+            "Start a redacted diagnostic summary. Read the task later by ID.",
+            json!({"hours":{"type":"integer","minimum":1,"maximum":720,"default":24}}),
             vec![],
         ),
         (
@@ -201,6 +207,27 @@ pub fn run(session: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnosis_and_focused_checks_are_bounded() {
+        for focus in [
+            "basic", "crash", "gpu", "slow", "battery", "disk", "network", "app",
+        ] {
+            assert!(
+                operation(&json!({"name":"mendlan_checkup","arguments":{"focus":focus}})).is_some()
+            );
+        }
+        assert!(
+            operation(&json!({"name":"mendlan_checkup","arguments":{"focus":"exec"}})).is_none()
+        );
+        for hours in [0, 1, 24, 720, 721] {
+            assert_eq!(
+                operation(&json!({"name":"mendlan_diagnose","arguments":{"hours":hours}}))
+                    .is_some(),
+                (1..=720).contains(&hours)
+            );
+        }
+    }
+
     #[test]
     fn every_advertised_tool_routes_to_a_typed_operation() {
         for item in tools().as_array().unwrap() {

@@ -49,7 +49,7 @@ def initialize(client):
     send(proc, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
     tools = rpc(proc, "tools/list", {})["result"]["tools"]
     assert {x["name"] for x in tools} == {"mendlan_" + k for k in
-        ["status", "checkup", "inspect", "monitor", "logs", "task", "cancel", "cancel_checkup", "close"]}
+        ["status", "checkup", "diagnose", "inspect", "monitor", "logs", "task", "cancel", "cancel_checkup", "close"]}
     return proc
 
 
@@ -75,8 +75,9 @@ with ExitStack() as cleanup:
     task = str(ctl("inspect", "system")["id"])
     wait_for(lambda: ctl("task", task)["event"] == "completed")
     assert ctl("task", task)["result"]["boot_utc"]
-    assert ctl("checkup")["event"] == "checkup_started"
+    assert ctl("checkup", "gpu")["focus"] == "gpu"
     wait_for(lambda: len(ctl("status")["tasks"]) > 1)
+    assert any(t["focus"] == "gpu" for t in ctl("status")["tasks"])
     ctl("cancel-checkup")
     send(owner, "pause")
     wait_for(lambda: ctl("status")["paused"])
@@ -112,6 +113,13 @@ with ExitStack() as cleanup:
     sampled = tool("monitor", interval=2, duration=2)["id"]
     wait_for(lambda: tool("task", id=sampled)["event"] == "completed")
     assert len(tool("task", id=sampled)["result"]["samples"]) == 1
+    diagnosis = tool("diagnose", hours=2)["id"]
+    wait_for(lambda: tool("task", id=diagnosis)["event"] != "started")
+    data = tool("task", id=diagnosis)["result"]
+    assert "findings" in data and "events" not in data
+    assert tool("checkup", focus="network")["focus"] == "network"
+    wait_for(lambda: not tool("status")["checkup"])
+    assert any(t["focus"] == "network" for t in tool("status")["tasks"])
     send(owner, "denyai")
     wait_for(lambda: not ctl("status")["ai_allowed"])
     assert tool("task", id=task)["reason"] == "owner_ai_approval_required"

@@ -19,13 +19,36 @@ mod windows;
 #[cfg(windows)]
 use windows as local;
 
+#[derive(Debug, Clone, Copy, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Focus {
+    #[default]
+    Basic,
+    Crash,
+    Gpu,
+    Slow,
+    Battery,
+    Disk,
+    Network,
+    App,
+}
+
 #[derive(Debug, clap::Subcommand, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     /// List task IDs, remaining time and pause state
     Status,
-    /// Run the nine read-only checks
-    Checkup,
+    /// Run the nine basic checks or a focused read-only plan
+    Checkup {
+        #[arg(value_enum, default_value = "basic")]
+        #[serde(default)]
+        focus: Focus,
+    },
+    /// Collect a diagnostic summary covering 1-720 hours
+    Diagnose {
+        #[arg(long,default_value_t=24,value_parser=clap::value_parser!(u16).range(1..=720))]
+        hours: u16,
+    },
     /// Request a read-only snapshot
     Inspect { topic: Topic },
     /// Sample performance for 1-60 intervals
@@ -167,7 +190,10 @@ impl Broker {
                     && (matches!(kind, "logs" | "diagnose" | "monitor")
                         || Topic::from_str(kind, false).is_ok()) =>
             {
-                let started = json!({"event":"started","id":id,"kind":kind});
+                let mut started = json!({"event":"started","id":id,"kind":kind});
+                if let Some(focus) = self.batch.focus(event) {
+                    started["focus"] = json!(focus);
+                }
                 self.tasks.insert(id, started.clone());
                 Ok(Some(started))
             }
@@ -262,7 +288,7 @@ impl Broker {
                 let tasks: Vec<_> = self
                     .tasks
                     .values()
-                    .map(|r| json!({"id":r["id"],"kind":r["kind"],"state":r["event"]}))
+                    .map(|r| json!({"id":r["id"],"kind":r["kind"],"state":r["event"],"focus":r["focus"]}))
                     .collect();
                 return Ok(
                     json!({"event":"status","ai_allowed":self.ai_allowed,"paused":self.paused,"remaining_seconds":self.remaining,"checkup":self.batch.active(),"tasks":tasks}),
@@ -278,14 +304,34 @@ impl Broker {
                     .unwrap_or_else(|| rejected("not_found")));
             }
             Op::Cancel { id } => Request::Cancel { id: id.into() },
-            Op::Checkup | Op::CancelCheckup => {
-                let start = matches!(op, Op::Checkup);
-                if self.batch.active() == start {
-                    return Ok(rejected(if start { "busy" } else { "not_running" }));
+            Op::Diagnose { hours } => {
+                if !(1..=720).contains(&hours) {
+                    return Ok(rejected("invalid_hours"));
                 }
-                self.batch
-                    .input(if start { "checkup" } else { "cancel checkup" });
-                return Ok(json!({"event":if start{"checkup_started"}else{"checkup_cancelling"}}));
+                Request::Diagnose { hours }
+            }
+            Op::Checkup { focus } => {
+                if self.batch.active() {
+                    return Ok(rejected("busy"));
+                }
+                let name = focus.to_possible_value().unwrap();
+                let focus = name.get_name();
+                let line = if focus == "basic" {
+                    "checkup".to_owned()
+                } else {
+                    format!("checkup {focus}")
+                };
+                if self.batch.input(&line).is_none() {
+                    return Ok(rejected("unsupported"));
+                }
+                return Ok(json!({"event":"checkup_started","focus":focus}));
+            }
+            Op::CancelCheckup => {
+                if !self.batch.active() {
+                    return Ok(rejected("not_running"));
+                }
+                self.batch.input("cancel checkup");
+                return Ok(json!({"event":"checkup_cancelling"}));
             }
             Op::Monitor(plan) => Request::Monitor { plan },
             Op::Inspect { topic } => Request::Inspect { topic },
