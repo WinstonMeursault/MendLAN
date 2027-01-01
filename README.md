@@ -16,6 +16,12 @@ Download the ZIP for **each computer** from [Releases](https://github.com/Winsto
 
 Compare the archive's SHA-256 with the release's `SHA256SUMS` before extracting. Use `Get-FileHash .\PACKAGE.zip -Algorithm SHA256` in PowerShell, `shasum -a 256 PACKAGE.zip` on macOS or `sha256sum PACKAGE.zip` on Linux. Releases lack developer certificate signing and Apple notarization. Respect OS security prompts. Start as a standard user.
 
+## Check a computer offline
+
+Open the owner console and select English at the top right. Choose **Check this computer offline**. Review the nine results and expand **View exact export contents** before downloading the redacted bundle. No pairing or internet is needed.
+
+For a terminal preview run `./mendlan checkup`. To save the same data you preview, run `./mendlan checkup --export offline.jsonl` on the computer being checked. After the owner reviews and shares the file, use `./mendlan report offline.jsonl > repair.md` on the technician’s computer. Models and timestamps may still identify a device.
+
 ## First session
 
 1. **Owner** — Double-click `mendlan.exe` on Windows or run `./mendlan gui` on macOS or Linux. Keep the terminal open. Choose the interface on the shared network and select **开始等待连接**. Share only the displayed IP and port. The browser URL printed in the terminal contains a private control token.
@@ -78,6 +84,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.2.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.3.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).
