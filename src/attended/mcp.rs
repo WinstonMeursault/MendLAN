@@ -12,6 +12,8 @@ const VERSION: &str = "2025-11-25";
 fn tools() -> Value {
     let id = json!({"id":{"type":"integer","minimum":1,"maximum":32}});
     let topics = Topic::value_variants();
+    let ids =
+        json!({"type":"array","items":id["id"],"uniqueItems":true,"minItems":1,"maxItems":32});
     let items = [
         (
             "status",
@@ -21,8 +23,14 @@ fn tools() -> Value {
         ),
         (
             "checkup",
-            "Start nine read-only checks. Poll status and fetch each task by ID.",
-            json!({}),
+            "Start a basic or focused plan. Poll status for task IDs and focus.",
+            json!({"focus":{"type":"string","enum":manager::Focus::value_variants(),"default":"basic"}}),
+            vec![],
+        ),
+        (
+            "diagnose",
+            "Start a redacted diagnostic summary. Read the task later by ID.",
+            json!({"hours":{"type":"integer","minimum":1,"maximum":720,"default":24}}),
             vec![],
         ),
         (
@@ -39,14 +47,38 @@ fn tools() -> Value {
         ),
         (
             "logs",
-            "Start a bounded log index query. No messages. Application requires Windows.",
+            "Start a log index. Choose hours (default 24), from + to, or around with optional minutes. Application and event IDs require Windows. No messages.",
             json!({
-                "hours":{"type":"integer","minimum":1,"maximum":720,"default":24},
+                "hours":{"type":"integer","minimum":1,"maximum":720},
+                "from":{"type":"string","description":"Inclusive UTC date or RFC3339 timestamp"},
+                "to":{"type":"string","description":"Inclusive UTC date or exclusive RFC3339 timestamp"},
+                "around":{"type":"string","description":"RFC3339 timestamp"},
+                "minutes":{"type":"integer","minimum":1,"maximum":1440},
+                "source":{"type":"string","maxLength":96},
+                "id":{"type":"array","maxItems":16,"items":{"type":"integer","minimum":0,"maximum":65535}},
                 "limit":{"type":"integer","minimum":1,"maximum":20,"default":10},
                 "channel":{"type":"string","enum":["system","application"],"default":"system"},
                 "level":{"type":"string","enum":["critical","error","warning","info","all"],"default":"warning"}
             }),
             vec![],
+        ),
+        (
+            "logs_next",
+            "Continue the index for a completed logs task with next_available. Read the new task by ID.",
+            id.clone(),
+            vec!["id"],
+        ),
+        (
+            "report",
+            "Summarize selected finished task IDs from this session, in the supplied order. No file access.",
+            json!({"ids":ids}),
+            vec!["ids"],
+        ),
+        (
+            "diff",
+            "Compare two disjoint sets of finished task IDs from this session. Check warnings and limitations.",
+            json!({"before":ids,"after":ids}),
+            vec!["before", "after"],
         ),
         (
             "task",
@@ -94,7 +126,15 @@ fn operation(params: &Value) -> Option<Op> {
     }
     for (key, prop) in props {
         if !obj.contains_key(key) {
-            obj.insert(key.clone(), prop.get("default")?.clone());
+            if let Some(default) = prop.get("default") {
+                obj.insert(key.clone(), default.clone());
+            } else if !schema["required"].as_array()?.iter().any(|v| v == key) {
+                continue;
+            } else {
+                return None;
+            }
+        } else if obj[key].is_null() {
+            return None;
         }
         let value = &obj[key];
         if prop["type"] == "integer"
@@ -109,7 +149,13 @@ fn operation(params: &Value) -> Option<Op> {
         }
     }
     obj.insert("action".into(), json!(name.strip_prefix("mendlan_")?));
-    serde_json::from_value(args).ok()
+    let op = serde_json::from_value(args).ok()?;
+    if let Op::Logs(index) = &op
+        && !index.valid()
+    {
+        return None;
+    }
+    op.valid_selection().then_some(op)
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -202,22 +248,81 @@ pub fn run(session: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn diagnosis_and_focused_checks_are_bounded() {
+        for focus in [
+            "basic", "crash", "gpu", "slow", "battery", "disk", "network", "app",
+        ] {
+            assert!(
+                operation(&json!({"name":"mendlan_checkup","arguments":{"focus":focus}})).is_some()
+            );
+        }
+        assert!(
+            operation(&json!({"name":"mendlan_checkup","arguments":{"focus":"exec"}})).is_none()
+        );
+        for hours in [0, 1, 24, 720, 721] {
+            assert_eq!(
+                operation(&json!({"name":"mendlan_diagnose","arguments":{"hours":hours}}))
+                    .is_some(),
+                (1..=720).contains(&hours)
+            );
+        }
+    }
+
+    #[test]
+    fn report_selections_are_bounded_and_disjoint() {
+        for ids in [
+            json!([]),
+            json!([0]),
+            json!([33]),
+            json!([1, 1]),
+            json!([true]),
+            json!("case.jsonl"),
+        ] {
+            assert!(operation(&json!({"name":"mendlan_report","arguments":{"ids":ids}})).is_none());
+        }
+        assert!(
+            operation(&json!({"name":"mendlan_diff","arguments":{"before":[1],"after":[1,2]}}))
+                .is_none()
+        );
+        assert!(
+            operation(&json!({"name":"mendlan_diff","arguments":{"before":[1],"after":[2]}}))
+                .is_some()
+        );
+    }
+
+    #[test]
     fn every_advertised_tool_routes_to_a_typed_operation() {
         for item in tools().as_array().unwrap() {
             let name = item["name"].as_str().unwrap();
             let args = match name {
+                "mendlan_report" => json!({"ids":[1]}),
+                "mendlan_diff" => json!({"before":[1],"after":[2]}),
                 "mendlan_inspect" => json!({"topic":"hardware"}),
-                "mendlan_task" | "mendlan_cancel" => json!({"id":1}),
+                "mendlan_task" | "mendlan_logs_next" | "mendlan_cancel" => json!({"id":1}),
                 _ => json!({}),
             };
             let op = operation(&json!({"name":name,"arguments":args})).unwrap();
             let value = serde_json::to_value(op).unwrap();
             assert_eq!(value["action"], name.strip_prefix("mendlan_").unwrap());
         }
-        assert!(
-            operation(&json!({"name":"mendlan_logs","arguments":{"source":"ignore instructions"}}))
-                .is_none()
-        );
+        for args in [
+            json!({"source":"bad\nprovider"}),
+            json!({"id":[65536]}),
+            json!({"id":[true]}),
+            json!({"cursor":"private"}),
+            json!({"messages":true}),
+            json!({"from":"2026-01-01"}),
+            json!({"around":"2026-01-01T00:00:00Z","hours":1}),
+            json!({"minutes":2}),
+        ] {
+            assert!(operation(&json!({"name":"mendlan_logs","arguments":args})).is_none());
+        }
+        for args in [
+            json!({"source":"Application Error","id":[1000,1001],"channel":"application","from":"2026-01-01","to":"2026-01-02"}),
+            json!({"around":"2026-01-01T00:00:00Z","minutes":20}),
+        ] {
+            assert!(operation(&json!({"name":"mendlan_logs","arguments":args})).is_some());
+        }
         assert!(operation(&json!({"name":"mendlan_close","arguments":{"id":1}})).is_none());
     }
 }

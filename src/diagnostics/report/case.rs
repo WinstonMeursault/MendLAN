@@ -469,17 +469,14 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<ParsedCase> {
     })
 }
 
+pub(super) fn summary(parsed: &ParsedCase) -> Value {
+    json!({"platform":parsed.platform,"legacy_unverified":parsed.legacy_unverified,"records":parsed.records})
+}
+
 pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
     let parsed = parse(bytes)?;
     match format {
-        Format::Summary => println!(
-            "{}",
-            json!({
-                "platform": parsed.platform,
-                "legacy_unverified": parsed.legacy_unverified,
-                "records": parsed.records
-            })
-        ),
+        Format::Summary => println!("{}", summary(&parsed)),
         Format::Markdown => {
             println!(
                 "# MendLAN 维修报告\n\n平台 {}，共 {} 项。记录时间不代表故障时间。未记录的任务及故障原因无法推断。",

@@ -2,6 +2,8 @@
 import json
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from contextlib import ExitStack
 
 exe = sys.argv[1]
@@ -25,8 +27,8 @@ def ctl(*args):
     return json.loads(out.stdout)
 
 
-def wait_for(check):
-    for _ in range(80):
+def wait_for(check, attempts=80):
+    for _ in range(attempts):
         if check():
             return
         import time
@@ -49,7 +51,7 @@ def initialize(client):
     send(proc, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
     tools = rpc(proc, "tools/list", {})["result"]["tools"]
     assert {x["name"] for x in tools} == {"mendlan_" + k for k in
-        ["status", "checkup", "inspect", "monitor", "logs", "task", "cancel", "cancel_checkup", "close"]}
+        ["status", "checkup", "diagnose", "inspect", "monitor", "logs", "logs_next", "report", "diff", "task", "cancel", "cancel_checkup", "close"]}
     return proc
 
 
@@ -59,9 +61,10 @@ def tool(name, **args):
 
 
 with ExitStack() as cleanup:
+    saved = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) / "managed.jsonl"
     owner = start("host", "127.0.0.1:0")
     address = owner.stderr.readline().split()[2].decode()
-    manager = start("session", address)
+    manager = start("session", address, "--save", str(saved))
     code = manager.stderr.readline()
     assert code.startswith(b"Compare BOTH") and any(line == code for line in owner.stderr)
     import threading
@@ -75,8 +78,9 @@ with ExitStack() as cleanup:
     task = str(ctl("inspect", "system")["id"])
     wait_for(lambda: ctl("task", task)["event"] == "completed")
     assert ctl("task", task)["result"]["boot_utc"]
-    assert ctl("checkup")["event"] == "checkup_started"
+    assert ctl("checkup", "gpu")["focus"] == "gpu"
     wait_for(lambda: len(ctl("status")["tasks"]) > 1)
+    assert any(t["focus"] == "gpu" for t in ctl("status")["tasks"])
     ctl("cancel-checkup")
     send(owner, "pause")
     wait_for(lambda: ctl("status")["paused"])
@@ -86,9 +90,12 @@ with ExitStack() as cleanup:
     assert ctl("task", task)["reason"] == "not_found"
     client = initialize("client-one")
     assert tool("status")["reason"] == "owner_ai_approval_required"
+    assert tool("report", ids=[1])["reason"] == "owner_ai_approval_required"
+    assert tool("diff", before=[1], after=[2])["reason"] == "owner_ai_approval_required"
     for name, args in [("exec", {}), ("logs", {"messages": True}), ("logs", {"limit": 21}),
                         ("task", {"id": 0}), ("inspect", {"topic": "hardware", "path": "secret"}),
-                        ("status", {"action": "close"})]:
+                        ("report", {"ids":[]}), ("report", {"ids":[1, 1]}), ("report", {"ids":[1], "path":"bad"}),
+                        ("diff", {"before":[1], "after":[1]}), ("status", {"action": "close"})]:
         assert "error" in rpc(client, "tools/call", {"name":"mendlan_" + name, "arguments":args})
     send(owner, "ALLOW AI")
     wait_for(lambda: ctl("status")["ai_allowed"])
@@ -109,9 +116,33 @@ with ExitStack() as cleanup:
     log = tool("logs", hours=1, limit=1)["id"]
     wait_for(lambda: tool("task", id=log)["event"] == "completed")
     assert "message" not in json.dumps(tool("task", id=log)["result"]["events"])
+    assert tool("logs_next", id=task)["reason"] == "no_next_page"
+    exact = tool("logs", around="2026-01-01T09:00:00+08:00", minutes=3, level="error")["id"]
+    wait_for(lambda: tool("task", id=exact)["event"] == "completed")
+    result = tool("task", id=exact)["result"]
+    assert result["query"]["from"] == "2026-01-01T00:57:00Z" and "next_cursor" not in result
+    assert ctl("logs", "--from", "2026-01-01", "--to", "2026-01-02")["event"] == "started"
+    wait_for(lambda: all(t["state"]!="started" for t in ctl("status")["tasks"]))
     sampled = tool("monitor", interval=2, duration=2)["id"]
     wait_for(lambda: tool("task", id=sampled)["event"] == "completed")
     assert len(tool("task", id=sampled)["result"]["samples"]) == 1
+    diagnosis = tool("diagnose", hours=2)["id"]
+    wait_for(lambda: tool("task", id=diagnosis)["event"] != "started", 750)
+    data = tool("task", id=diagnosis)["result"]
+    assert "findings" in data and "events" not in data
+    assert tool("checkup", focus="network")["focus"] == "network"
+    wait_for(lambda: not tool("status")["checkup"], 300)
+    assert any(t["focus"] == "network" for t in tool("status")["tasks"])
+    other = tool("inspect", topic="hardware")["id"]
+    wait_for(lambda: tool("task", id=other)["event"] == "completed")
+    ids = [task, log, sampled, diagnosis]
+    report = tool("report", ids=ids)
+    assert [r["id"] for r in report["records"]] == ids
+    assert report == ctl("report", ",".join(map(str, ids)))
+    diff = tool("diff", before=[task], after=[other])
+    assert diff == ctl("diff", "--before", str(task), "--after", str(other))
+    assert diff["topics"]["hardware"]["status"] == "compared" and "same_session" in diff["warnings"]
+    assert "next_cursor" not in json.dumps(report)
     send(owner, "denyai")
     wait_for(lambda: not ctl("status")["ai_allowed"])
     assert tool("task", id=task)["reason"] == "owner_ai_approval_required"
@@ -119,10 +150,16 @@ with ExitStack() as cleanup:
     send(owner, "ALLOW AI")
     wait_for(lambda: ctl("status")["ai_allowed"])
     assert tool("task", id=task)["reason"] == "not_found"
+    assert tool("report", ids=ids)["reason"] == "not_found"
+    assert tool("diff", before=[task], after=[other])["reason"] == "not_found"
     assert tool("close")["event"] == "closed"
     assert tool("status")["reason"] == "session_unavailable"
     client.stdin.close()
     assert client.wait(timeout=5) == 0
     assert manager.wait(timeout=8) == owner.wait(timeout=8) == 0
+    assert "next_cursor" not in saved.read_text(encoding="utf-8")
+    offline = json.loads(subprocess.check_output([exe, "report", saved, "--format", "summary"]))
+    assert any(r["kind"] == "diagnose" for r in offline["records"])
+    assert any(r["focus"] == "network" for r in offline["records"])
     assert subprocess.run([exe, "ctl", handle, "status"], capture_output=True).returncode != 0
 print("Separate tool processes, pause, cancellation, result expiry and close passed")

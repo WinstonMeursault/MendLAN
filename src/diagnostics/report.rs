@@ -3,15 +3,8 @@ mod case;
 mod diff;
 pub mod offline;
 mod timeline;
-pub(crate) use case::reason as safe_reason;
-
-pub(crate) fn safe_result(data: &serde_json::Value) -> std::io::Result<serde_json::Value> {
-    if crate::attended::export::sensitive(data) {
-        return Err(invalid());
-    }
-    case::facts(data, 0)
-}
 use super::{Event, Report, hardware::Hardware};
+pub(crate) use case::reason as safe_reason;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -20,6 +13,61 @@ use std::{
     path::Path,
 };
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+pub(crate) fn safe_result(data: &serde_json::Value) -> std::io::Result<serde_json::Value> {
+    if crate::attended::export::sensitive(data) {
+        return Err(invalid());
+    }
+    case::facts(data, 0)
+}
+
+pub(crate) fn managed_result(
+    kind: &str,
+    data: &serde_json::Value,
+) -> io::Result<serde_json::Value> {
+    use serde_json::json;
+    let mut safe = safe_result(data)?;
+    if matches!(
+        data["platform"].as_str(),
+        Some("Windows" | "windows" | "macOS" | "macos" | "Linux" | "linux")
+    ) {
+        safe["platform"] = data["platform"].clone();
+    }
+    match kind {
+        "logs" if data["query"]["messages"] == false && data["events"].is_array() => {
+            safe["query"]["messages"] = json!(false)
+        }
+        "diagnose" if data["findings"].is_array() && data.get("events").is_none() => {
+            if let Some(rows) = data["timeline"].as_array() {
+                let mut markers = Vec::new();
+                for r in rows.iter().take(64) {
+                    if let (Some(utc_time), Some(id)) = (r["utc"].as_str(), r["id"].as_u64()) {
+                        let source = case::facts(&json!({"source":r["source"]}), 0)?;
+                        markers.push(json!({
+                            "utc":utc(timestamp(utc_time)?)?, "id":id, "source":source["source"]
+                        }));
+                    }
+                }
+                safe["timeline"] = markers.into();
+            }
+        }
+        "logs" | "diagnose" => return Err(invalid()),
+        _ if data["topic"] == kind => safe["topic"] = json!(kind),
+        _ => return Err(invalid()),
+    }
+    Ok(safe)
+}
+
+pub(crate) fn managed_summary(
+    first: &[u8],
+    second: Option<&[u8]>,
+) -> io::Result<serde_json::Value> {
+    let parsed = case::parse(first)?;
+    match second {
+        Some(other) => diff::summary(&parsed, &case::parse(other)?),
+        None => Ok(case::summary(&parsed)),
+    }
+}
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Format {

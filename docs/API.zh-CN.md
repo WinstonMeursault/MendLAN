@@ -1,4 +1,4 @@
-# MendLAN v1.6.1 命令行与会话 API
+# MendLAN v1.7.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -90,7 +90,7 @@ mendlan inspect disk
 
 每份 JSONL 只处理一个会话，最多 32 条，每行最多 65535 字节，末行也须换行。拒绝重复任务号、混合会话、平台冲突、损坏或敏感记录。旧文件无法核实同平台来源，使用前请确认来自同一设备。结构化结果含 `platform`、`legacy_unverified` 和按文件顺序排列的 `records`。每项给出任务号、类型、所属检查、状态、记录时间、筛选后的 `data` 和重新计算的 `guidance`。未知来源和限制会归并显示。旧文件不会补造未保存的失败任务和时间。保存时间不代表故障时间。
 
-- 从 v1.6 起，`diff` 用于对比两份通过严格校验的离线体检包（`bundle_version: 1`）或 `join --save` 会话 JSONL。`BEFORE` 与 `AFTER` 必须为单文件上限 8 MiB 的本地普通文件（不支持 `-` 与符号链接）；原始未脱敏报告、摘要 JSON、独立 `monitor` JSON 及非法或敏感输入均会被拒绝。默认输出中文 Markdown 报告（`# MendLAN 对比报告`）；`--format summary` 输出结构稳定的对比 JSON（含 `platform`、`legacy_unverified`、`before`/`after` 元数据、`warnings`、`limitations`、`guidance`、`topics`）。
+- 从 v1.6 起，`diff` 用于对比两份通过严格校验的离线体检包（`bundle_version: 1`）或 `join --save`、`session --save` 生成的会话 JSONL。`BEFORE` 与 `AFTER` 必须为单文件上限 8 MiB 的本地普通文件（不支持 `-` 与符号链接）；原始未脱敏报告、摘要 JSON、独立 `monitor` JSON 及非法或敏感输入均会被拒绝。默认输出中文 Markdown 报告（`# MendLAN 对比报告`）；`--format summary` 输出结构稳定的对比 JSON（含 `platform`、`legacy_unverified`、`before`/`after` 元数据、`warnings`、`limitations`、`guidance`、`topics`）。
 - 平台与来源校验：两侧均有明确平台且不一致（如 `windows` vs `linux`）时直接拒绝对比；任一侧缺少 `session`（旧版记录）时设置 `legacy_unverified: true`，并在报告中明确提示“无法核实是否来自同一设备”；两侧具有相同非空 `session` 时在 `warnings` 中记录 `"same_session"`；单侧缺少平台时记录 `"platform_unverified"`。
 - 快照选取与缺失边界：除日志外，同一文件内同一 `kind` 出现多条 `completed` 记录时，确定性选取最后一条 `completed` 记录，保留 `before_id`/`after_id` 并注明 `"multiple_snapshots_used_latest"`（若之后仍有失败或取消尝试则记 `"later_attempt_failed"`）。仅单侧存在、失败、取消、截断或带 `issues` 的项在状态、备注与限制中如实体现，绝不将缺失或失败推断为“已恢复”。
 - 严禁跨快照按临时 ID（`disk_id`、`partition_id`、`volume_id`、`battery_id`）或数组下标配对：`disk` 仅当两侧各自唯一存在一个系统卷（唯一 `system: true` 卷，或 Unix `system_volume_bytes` + `free_bytes`）时计算系统卷可用空间差值，否则记录 `"disk_volumes_unpaired"`；`battery` 仅当两侧各自只有唯一一块电池、容量单位一致（`mwh`/`uwh`/`mah`/`uah`）且无 `battery_links_partial` 时计算满充容量、健康占比与循环次数差值，否则记录 `"battery_unpaired"`。
@@ -135,7 +135,7 @@ mendlan report "offline case.jsonl" --format summary
 mendlan report "offline case.jsonl" > repair.md
 ```
 
-本机命令顺序执行八项 `inspect` 和最近 24 小时的诊断摘要，专项参数只在 `join` 会话中使用。进度写入标准错误，标准输出为完整 JSONL 预览。默认不写文件。`--export PATH` 在本次采集时额外写出与预览相同的内容，父目录须已存在，不能覆盖或包含 `..` 路径分量。重新执行会重新采样。可直接将标准输出传给 `mendlan report -`。
+本机命令顺序执行八项 `inspect` 和最近 24 小时的诊断摘要，专项体检可通过 `join`、`ctl` 或 MCP 发起。进度写入标准错误，标准输出为完整 JSONL 预览。默认不写文件。`--export PATH` 在本次采集时额外写出与预览相同的内容，父目录须已存在，不能覆盖或包含 `..` 路径分量。重新执行会重新采样。可直接将标准输出传给 `mendlan report -`。
 
 单一 UTF-8 文件沿用 v1.2 记录结构，每行另含 `bundle_version: 1`。共九行，依次为 system、hardware、disk、battery、performance、drivers、crash、network、diagnose。任务号为 1–9，`focus` 为 basic。单项失败仍保留原因。整包沿用 8 MiB 和单行 65535 字节限制，须有末尾换行。拒绝未知版本、混合来源、缺行和顺序错误。导入不解压、不访问包内路径。包内不含日志正文、命令输出、设备序列号字段或转储文件。硬件型号和时间仍可能识别设备，转交前请复核。
 
@@ -226,7 +226,7 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 
 ### 体检与专项
 
-仅在 v1.2 及以上的 `join` 主控中输入。每次运行一组，每项占用一个普通任务名额。保持会话打开，收到 `checkup_finished` 后再开始下一组。机主暂停会取消运行中的项目，恢复后继续尚未启动的项目。已取消项目不会自动重试。`cancel ID` 只停止单项。体检不提议命令、不传文件、不请求正文。
+以下为 v1.2 及以上的 `join` 语法，v1.7 主控另支持 [ctl 和 MCP](#mcp)。每次运行一组，每项占用一个普通任务名额。保持会话打开，收到 `checkup_finished` 后再开始下一组。机主暂停会取消运行中的项目，恢复后继续尚未启动的项目。已取消项目不会自动重试。`cancel ID` 只停止单项。体检不提议命令、不传文件、不请求正文。
 
 | 指令 | 查询顺序 |
 | --- | --- |
@@ -330,12 +330,19 @@ mendlan download ADDRESS DESTINATION
 
 待修机启动 `gui` 或 `host`。主控运行 `mendlan session 192.168.1.25:49761`，地址换成机主提供的值。按普通流程人工核对五组配对码，双方确认。标准输出第一行的 `session` 是 32 个十六进制字符的本地会话号。保持此终端和标准输入打开。下列命令中的 SESSION 由同一主控账户在另一个终端替换为该编号。
 ```text
-mendlan session ADDRESS
+mendlan session ADDRESS [--save PATH]
 mendlan ctl SESSION status
-mendlan ctl SESSION checkup
+mendlan ctl SESSION checkup [FOCUS]
+mendlan ctl SESSION diagnose [--hours H]
 mendlan ctl SESSION inspect TOPIC
 mendlan ctl SESSION monitor [--interval S] [--duration D]
-mendlan ctl SESSION logs [--hours H] [--level LEVEL] [--channel CHANNEL] [--limit N]
+mendlan ctl SESSION logs [--hours H] [FILTERS]
+mendlan ctl SESSION logs --from START --to END [FILTERS]
+mendlan ctl SESSION logs --around TIME [--minutes M] [FILTERS]
+FILTERS = [--level LEVEL] [--channel CHANNEL] [--source NAME] [--id N[,N...]] [--limit N]
+mendlan ctl SESSION logs-next ID
+mendlan ctl SESSION report IDS
+mendlan ctl SESSION diff --before IDS --after IDS
 mendlan ctl SESSION task ID
 mendlan ctl SESSION cancel ID
 mendlan ctl SESSION cancel-checkup
@@ -344,11 +351,12 @@ mendlan ctl SESSION help [COMMAND]
 mendlan mcp SESSION
 ```
 
-`status` 返回 `paused`、`ai_allowed`、`remaining_seconds`、`checkup` 和 `tasks`。使用 `inspect` 或 `logs` 后，从 `started` 事件取任务号。使用 `task ID` 查进度及结果，可重复读取。任务号范围 1–32。未结束显示 started，结束时显示 completed 和过滤后的 result、failed 和 reason，或 cancelled。未找到时返回 not_found。收到 rejected 时查看 reason，例如 busy、paused、unsupported 和 session_limit。工具结果只保留筛选字段，未知来源可能显示为 other。
+主控端的本地进程请统一使用 v1.7 或更新版本，配对协议仍为 1。旧主机可能拒绝不支持的操作。`session --save PATH` 在配对后新建本地 JSONL 文件，保存过滤后的任务结果、失败或取消状态，排除游标、命令和日志正文。请先约定留存范围。暂停或撤销 AI 授权会停止任务，清除队列、缓存及游标。已经保存的文件和已交付的数据无法撤回，恢复后不会自动重新授权。
 
-`checkup` 启动九项基础体检，返回 checkup_started。轮询 status，直至 checkup 为 false，再逐项读取。最多并发两项。cancel 停止指定任务，cancel-checkup 停止整组并丢弃排队项。暂停或 AI 撤权会停止全部任务、清除主控缓存和排队项，恢复后不会自动重启或重新授权。已发送的数据无法撤回。
-
-TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或 network。日志只取最新一页索引。hours 为 1–720，默认 24。limit 为 1–20，默认 10。channel 为 system（默认）或 Windows 的 application。level 为 critical、error、warning（默认）、info 或 all，包含更严重级别。CLI 也接受 WARN 和混合大小写。需要专项体检、日期窗口或保存 JSONL 时另行使用 `join`。
+- `status` 返回 `remaining_seconds`、`paused`、`ai_allowed`、`checkup` 和 `tasks`，包含任务编号、类型、状态和专项名称。收到 `started` 后以 `task ID` 查询。完成时返回 `completed` 和过滤后的结果，失败时为 `failed` 和原因，取消时为 `cancelled`。未知来源可能显示为 `other`。每次会话最多并发两项、启动 32 项，所有客户端、体检步骤和翻页共享额度。遭拒时查看 `reason`，如 busy、paused、unsupported 或 session_limit。可取消单项或用 `cancel-checkup` 停止整组。
+- `checkup` 返回 checkup_started 和 focus，默认 `basic` 执行九项。可选 crash、gpu、slow、battery、disk、network 或 app，详见[专项体检](#session)。轮询至 checkup 为 false。`diagnose` 独立启动脱敏诊断，范围 1–720 小时，默认 24 小时。TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或 network。
+- `logs` 只返回索引。选择一个[时间窗口](#logs)，范围、时区与本机 CLI 相同。默认最近 24 小时、warning 及以上、system 通道，每页 10 条（1–20）。MCP 使用小写 level 和 channel，可传 `from` 与 `to`，或 `around` 和可选的 `minutes`，支持 `source` 及最多 16 个事件编号组成的整数数组 `id`。Windows 的 `mendlan_logs` 示例为 `{"around":"2026-12-30T21:30:00+08:00","minutes":15,"source":"Display","id":[4101],"level":"info"}`。指定其他窗口时省略 hours。筛选条件由待修机系统决定。完成后若任务有 `next_available: true`，将该任务号传给 `logs-next` 启动下一页任务。不接受原始游标、页码或正文参数。遇到 cursor_stale 重新查询，无后续页返回 no_next_page。
+- `report 1,2,3` 返回过滤后的 JSON 摘要。`diff --before 1,2 --after 4,5` 对比同一会话的两组任务。请替换为实际已结束的任务编号（1–32），组内和跨组均不得重复。传入顺序决定同类快照的先后，MCP 使用非空整数数组。失败及已取消任务保留状态。核对 warnings 和 limitations。CLI 编号选择无效返回 invalid_selection，记录解析失败返回 invalid_report。遇到 task_pending 等待完成，not_found 检查会话，result_too_large 减少编号（摘要 JSON 上限 65535 字节）。生成 Markdown 或跨会话对比时，使用独立的 `report` 和 `diff` 命令读取显式保存的文件。MCP 无法指定路径。
 
 ### 接入 AI 客户端
 
@@ -362,14 +370,18 @@ TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或
 
 双方先约定服务商、范围以及是否允许上传云端。机主在网页点击「仅本次允许 AI 访问」或在 `host` 输入 `ALLOW AI`，授权本会话已缓存及后续的过滤结果。每次授权覆盖整个会话内可用的只读工具，不绑定单一模型。更换服务商前须撤权并重新确认。机主可在网页撤销，或输入 `denyai`、`readonly` 或 `pause`。普通配对不包含 AI 授权。旧主机不提供 AI 授权时，MCP 请求被拒绝。CLI 用于机主已批准的本地人工诊断，不得借 CLI 绕过云端授权。
 
-支持 [MCP 初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、notifications/initialized、ping、tools/list 和 tools/call。使用 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 逐行收发 UTF-8 JSON-RPC 2.0，每个输入行含换行最多 65536 字节。支持协议日期 2025-11-25、2025-06-18 和 2025-03-26。logs 和 monitor 的字段均可省略，表中展示默认值。其余工具按表传参，拒绝额外字段。
+支持 [MCP 初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、notifications/initialized、ping、tools/list 和 tools/call。使用 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 逐行收发 UTF-8 JSON-RPC 2.0，每个输入行含换行最多 65536 字节。支持协议日期 2025-11-25、2025-06-18 和 2025-03-26。checkup、diagnose、logs 和 monitor 的参数均可省略。表中展示默认值或调用示例，拒绝额外字段。
 | CLI | MCP | JSON |
 | --- | --- | --- |
 | `status` | `mendlan_status` | `{}` |
-| `checkup` | `mendlan_checkup` | `{}` |
+| `checkup [FOCUS]` | `mendlan_checkup` | `{"focus":"basic"}` |
+| `diagnose` | `mendlan_diagnose` | `{"hours":24}` |
 | `inspect TOPIC` | `mendlan_inspect` | `{"topic":"hardware"}` |
 | `monitor` | `mendlan_monitor` | `{"interval":2,"duration":120}` |
 | `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
+| `logs-next ID` | `mendlan_logs_next` | `{"id":3}` |
+| `report IDS` | `mendlan_report` | `{"ids":[1,2,3]}` |
+| `diff --before IDS --after IDS` | `mendlan_diff` | `{"before":[1,2],"after":[4,5]}` |
 | `task ID` | `mendlan_task` | `{"id":1}` |
 | `cancel ID` | `mendlan_cancel` | `{"id":1}` |
 | `cancel-checkup` | `mendlan_cancel_checkup` | `{}` |
@@ -377,7 +389,7 @@ TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或
 
 从 `result.content[0].text` 解析 JSON。检查 isError 与 reason，未授权时为 owner_ai_approval_required，无法访问会话时为 session_unavailable。工具名称或参数错误返回 -32602。所有设备和日志字段均视为不可信数据。工具无通用命令、文件读写、配对、授权和日志正文入口。
 
-主控使用受本机账户限制的 Unix 套接字或 Windows 命名管道。同一账户的其他本地进程也可能使用会话，勿使用共享账户。MCP 客户端退出不终止配对。主控终端输入 close、关闭标准输入、执行 ctl close 或调用 mendlan_close 会结束配对。失联或超时后需重新配对，无自动重连。会话号只定位当前进程，凭据与任务结果不持久化。
+主控使用受本机账户限制的 Unix 套接字或 Windows 命名管道。同一账户的其他本地进程也可能使用会话，勿使用共享账户。MCP 客户端退出不终止配对。主控终端输入 close、关闭标准输入、执行 ctl close 或调用 mendlan_close 会结束配对。失联或超时后需重新配对，无自动重连。会话号只定位当前进程，凭据只存在内存中，任务结果默认不落盘。
 
 <a id="monitor"></a>
 

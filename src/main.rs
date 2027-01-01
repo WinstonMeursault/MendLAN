@@ -52,7 +52,12 @@ enum Action {
         save: Option<PathBuf>,
     },
     /// Maintain a foreground read-only operator session for local tools
-    Session { address: SocketAddr },
+    Session {
+        address: SocketAddr,
+        /// Write filtered task results to a new operator-owned JSONL file
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
     /// Serve read-only diagnostic MCP tools on stdio for one session
     Mcp { session: String },
     /// Use an existing session from the same OS account
@@ -223,7 +228,7 @@ fn main() -> io::Result<()> {
             announce,
         } => attended::host(address, Duration::from_secs(minutes * 60), announce)?,
         Action::Mcp { session } => attended::mcp::run(&session)?,
-        Action::Session { address } => attended::manager::open(address)?,
+        Action::Session { address, save } => attended::manager::open(address, save.as_deref())?,
         Action::Ctl { session, operation } => {
             println!("{}", attended::manager::call(&session, operation, false)?)
         }

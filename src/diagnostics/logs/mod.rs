@@ -23,6 +23,63 @@ pub enum Level {
     All,
 }
 
+/// Managed requests cannot supply a cursor, page number or message flag.
+#[derive(clap::Args, Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    /// Last 1-720 hours (default 24)
+    #[arg(long)]
+    hours: Option<u16>,
+    /// Inclusive UTC date or timestamp with offset
+    #[arg(long)]
+    from: Option<String>,
+    /// Inclusive UTC date or exclusive timestamp with offset
+    #[arg(long)]
+    to: Option<String>,
+    /// Timestamp with offset, e.g. 2026-12-20T15:32:00+08:00
+    #[arg(long)]
+    around: Option<String>,
+    /// Minutes on each side of --around (default 10)
+    #[arg(long)]
+    minutes: Option<u16>,
+    #[arg(long, value_enum, default_value = "system")]
+    channel: Channel,
+    /// Include this severity and higher (case insensitive, WARN = warning)
+    #[arg(long, value_enum, ignore_case = true, default_value = "warning")]
+    level: Level,
+    #[arg(long)]
+    source: Option<String>,
+    #[arg(long, value_delimiter = ',')]
+    #[serde(default)]
+    id: Vec<u16>,
+    #[arg(long, default_value_t = 10)]
+    limit: u16,
+}
+
+impl Index {
+    pub fn query(self) -> Query {
+        Query {
+            cursor: None,
+            hours: self.hours,
+            from: self.from,
+            to: self.to,
+            around: self.around,
+            minutes: self.minutes,
+            channel: self.channel,
+            level: self.level,
+            source: self.source,
+            id: self.id,
+            page: 1,
+            limit: self.limit,
+            messages: false,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.clone().query().resolve_for(false).is_ok()
+    }
+}
+
 #[derive(Parser, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
@@ -100,6 +157,11 @@ impl Query {
         matches!(self.level, Level::Info | Level::All)
     }
     pub fn resolve(self) -> io::Result<Window> {
+        self.resolve_for(cfg!(unix))
+    }
+
+    // The operator and owner may use different OSes. Only the owner enforces kernel-only filters.
+    fn resolve_for(self, kernel_only: bool) -> io::Result<Window> {
         if let Some(token) = &self.cursor {
             if token.len() > 1200 || !token.is_ascii() {
                 return Err(invalid());
@@ -119,7 +181,7 @@ impl Query {
             if q.cursor.is_some() || q.from.is_none() || q.page < 2 || q.messages != self.messages {
                 return Err(invalid());
             }
-            let mut window = q.resolve()?;
+            let mut window = q.resolve_for(kernel_only)?;
             window.fingerprint = Some(hash.into());
             return Ok(window);
         }
@@ -159,13 +221,13 @@ impl Query {
         {
             return Err(invalid());
         }
-        #[cfg(unix)]
-        if self.channel != Channel::System
-            || !self.id.is_empty()
-            || self
-                .source
-                .as_ref()
-                .is_some_and(|s| !s.eq_ignore_ascii_case("kernel"))
+        if kernel_only
+            && (self.channel != Channel::System
+                || !self.id.is_empty()
+                || self
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| !s.eq_ignore_ascii_case("kernel")))
         {
             return Err(io::ErrorKind::Unsupported.into());
         }

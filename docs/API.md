@@ -1,4 +1,4 @@
-# MendLAN v1.6.1 CLI and session API
+# MendLAN v1.7.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -90,7 +90,7 @@ mendlan inspect disk
 
 Use one session per JSONL file with up to 32 rows, at most 65535 bytes per line and a final newline. Duplicate IDs, mixed sessions, conflicting platforms, malformed records and detected sensitive data are rejected. Verify the origin of legacy files yourself. Same-platform legacy inputs cannot be attributed reliably. Summary JSON contains `platform`, `legacy_unverified` and file-ordered `records` with task ID, kind, focus, status, record time, filtered `data` and recomputed `guidance`. Unknown providers and limitations are grouped. Missing failures and timestamps are never inferred. Save time is distinct from incident time.
 
-- Available since v1.6, `diff` compares two strictly validated offline checkup bundles (`bundle_version: 1`) or `join --save` session JSONL files. `BEFORE` and `AFTER` must be local regular files up to 8 MiB each (`-` and symlinks are rejected); raw unredacted reports, summary JSON, standalone `monitor` JSON, and malformed or sensitive inputs are rejected. Default output is Chinese Markdown (`# MendLAN 对比报告`); `--format summary` emits compact comparison JSON (`platform`, `legacy_unverified`, `before`/`after` metadata, `warnings`, `limitations`, `guidance`, `topics`).
+- Available since v1.6, `diff` compares two strictly validated offline checkup bundles (`bundle_version: 1`) or session JSONL files from `join --save` or `session --save`. `BEFORE` and `AFTER` must be local regular files up to 8 MiB each (`-` and symlinks are rejected); raw unredacted reports, summary JSON, standalone `monitor` JSON, and malformed or sensitive inputs are rejected. Default output is Chinese Markdown (`# MendLAN 对比报告`); `--format summary` emits compact comparison JSON (`platform`, `legacy_unverified`, `before`/`after` metadata, `warnings`, `limitations`, `guidance`, `topics`).
 - Cross-platform comparisons (e.g., `windows` vs `linux`) are rejected. Missing `session` on either side sets `legacy_unverified: true` and warns that the report cannot verify whether both files came from the same device (`无法核实是否来自同一设备`). Identical non-empty `session` IDs add `"same_session"` to `warnings`; missing platform fields add `"platform_unverified"`.
 - Except for logs, when the same `kind` has multiple `completed` rows in one file, `diff` deterministically selects the last `completed` row, retains its `before_id`/`after_id`, and notes `"multiple_snapshots_used_latest"` (plus `"later_attempt_failed"` if a later attempt failed or was cancelled). Single-sided, failed, cancelled, truncated, or issue-flagged items are reported explicitly and never inferred as recovered.
 - Cross-snapshot pairing by temporary IDs (`disk_id`, `partition_id`, `volume_id`, `battery_id`) or array index is forbidden. `disk` computes the system volume free-space delta only when each side has a unique system volume (one `system: true` volume, or Unix `system_volume_bytes` + `free_bytes`); otherwise it records `"disk_volumes_unpaired"`. `battery` computes full-charge capacity, health percentage, and cycle deltas only when each side has a single battery with matching capacity units (`mwh`/`uwh`/`mah`/`uah`) and no `battery_links_partial`; otherwise it records `"battery_unpaired"`.
@@ -135,7 +135,7 @@ mendlan report "offline case.jsonl" --format summary
 mendlan report "offline case.jsonl" > repair.md
 ```
 
-The local command runs all eight snapshots and a 24-hour diagnosis in sequence. Focus arguments are available inside `join` only. Progress goes to stderr. Stdout contains the full JSONL preview. No file is created by default. `--export PATH` also saves those same bytes during that run. Use an existing parent directory, a new filename and no `..` path components. Running again takes new samples. You can pipe stdout into `mendlan report -`.
+The local command runs all eight snapshots and a 24-hour diagnosis in sequence. Focused checks are available in `join`, `ctl` and MCP. Progress goes to stderr. Stdout contains the full JSONL preview. No file is created by default. `--export PATH` also saves those same bytes during that run. Use an existing parent directory, a new filename and no `..` path components. Running again takes new samples. You can pipe stdout into `mendlan report -`.
 
 The single UTF-8 file uses v1.2 rows with `bundle_version: 1` on every line. The nine ordered records are system, hardware, disk, battery, performance, drivers, crash, network and diagnose. IDs run from 1 to 9 with focus basic. Failures retain a reason. The 8 MiB total limit, 65535-byte row limit and final newline apply. Unknown versions, mixed sessions, missing rows and incorrect order are rejected. Reading the file never extracts archives or follows embedded paths. Bundles omit log messages, command output, device serial fields and dump files. Review models and timestamps before sharing as these may still identify a computer.
 
@@ -330,12 +330,19 @@ Illustrative events with shortened fields follow. Other tasks can complete betwe
 
 Start `gui` or `host` on the owner's computer. On the operator computer run `mendlan session 192.168.1.25:49761` with the actual address. Compare all five code groups in person and confirm on both sides. Read the 32 hexadecimal characters in `session` on the first stdout line. Keep that terminal and stdin open. Replace SESSION below with that ID in another terminal under the same operator account.
 ```text
-mendlan session ADDRESS
+mendlan session ADDRESS [--save PATH]
 mendlan ctl SESSION status
-mendlan ctl SESSION checkup
+mendlan ctl SESSION checkup [FOCUS]
+mendlan ctl SESSION diagnose [--hours H]
 mendlan ctl SESSION inspect TOPIC
 mendlan ctl SESSION monitor [--interval S] [--duration D]
-mendlan ctl SESSION logs [--hours H] [--level LEVEL] [--channel CHANNEL] [--limit N]
+mendlan ctl SESSION logs [--hours H] [FILTERS]
+mendlan ctl SESSION logs --from START --to END [FILTERS]
+mendlan ctl SESSION logs --around TIME [--minutes M] [FILTERS]
+FILTERS = [--level LEVEL] [--channel CHANNEL] [--source NAME] [--id N[,N...]] [--limit N]
+mendlan ctl SESSION logs-next ID
+mendlan ctl SESSION report IDS
+mendlan ctl SESSION diff --before IDS --after IDS
 mendlan ctl SESSION task ID
 mendlan ctl SESSION cancel ID
 mendlan ctl SESSION cancel-checkup
@@ -344,11 +351,12 @@ mendlan ctl SESSION help [COMMAND]
 mendlan mcp SESSION
 ```
 
-`status` returns `paused`, `ai_allowed`, `remaining_seconds`, `checkup` and `tasks`. Read the task ID from the started event after inspect or logs. Use `task ID` repeatedly for IDs 1–32. Expect started, completed with a filtered result, failed with a reason, or cancelled. Missing IDs yield not_found. For rejected requests inspect reason, including busy, paused, unsupported and session_limit. Only selected fields are returned. Unrecognized providers may appear as other.
+Use v1.7 or later for all local operator processes. The pairing protocol stays at revision 1. Older hosts may reject unsupported requests. `session --save PATH` creates a new local JSONL file after pairing. It records filtered task results and safe failure or cancellation details, excluding cursors, commands and log text. Agree on retention first. Pause and AI revocation stop work and clear the queue, cache and cursors. They cannot remove saved files or recall results. Resume does not restore consent.
 
-`checkup` starts the nine basic checks and returns checkup_started. Poll status until checkup is false, then read each task. At most two can run at once. Use cancel to stop one or cancel-checkup to stop the plan and discard its queue. Pause or AI revocation stops all work and clears the operator cache and queued checks. Resume does not restart them or restore consent. Data already delivered cannot be recalled.
-
-TOPIC is system, hardware, drivers, disk, battery, performance, crash or network. Logs return the first page of metadata only. Hours range from 1 to 720 (default 24), limit from 1 to 20 (default 10). Channel is system (default) or application on Windows. Level is critical, error, warning (default), info or all, inclusive of more severe events. CLI levels also accept WARN and mixed case. Use a separate `join` session for focused plans, date windows or JSONL saving.
+- `status` returns `remaining_seconds`, `paused`, `ai_allowed`, `checkup` and `tasks` with ID, kind, state and focus. Poll `task ID` after `started`. Expect `completed` with a filtered result, `failed` with a reason, or `cancelled`. Unknown providers may appear as `other`. Two slots and 32 starts per session are shared by all clients, including plan steps and continuations. Check `reason` for busy, paused, unsupported or session_limit. Cancel one ID or use `cancel-checkup` for a plan.
+- `checkup` returns checkup_started and the focus. The default `basic` runs nine checks. Choose crash, gpu, slow, battery, disk, network or app for a [focused plan](#session). Poll until checkup is false. `diagnose` starts a redacted summary for 1–720 hours (default 24). TOPIC is system, hardware, drivers, disk, battery, performance, crash or network.
+- `logs` returns metadata only. Choose one [window](#logs) with the same limits and time zone rules as the local CLI. Default 24 hours, warning or higher, system, limit 10 (1–20). MCP accepts lowercase level and channel, `from` + `to` or `around` with optional `minutes`, `source` and up to 16 event IDs as an integer array `id`. Windows example for `mendlan_logs` — `{"around":"2026-12-30T21:30:00+08:00","minutes":15,"source":"Display","id":[4101],"level":"info"}`. Omit hours when specifying other windows. The owner OS determines available filters. If the completed task has `next_available: true`, pass its task ID to `logs-next` for a new task. No raw cursor, page number or messages are accepted. On cursor_stale restart the original query. No continuation yields no_next_page.
+- `report 1,2,3` returns a filtered JSON summary. `diff --before 1,2 --after 4,5` compares two groups in the same session. Use actual finished IDs (1–32), unique across both groups. Order determines the latest snapshot per kind. Use nonempty integer arrays in MCP. Failed and cancelled tasks retain their state. Check warnings and limitations. Invalid CLI selections return invalid_selection. If the filtered records cannot be parsed, expect invalid_report. For task_pending wait for completion, for not_found check the session, and for result_too_large select fewer IDs (65,535 bytes of summary JSON). For Markdown or comparisons across sessions use the standalone `report` and `diff` commands on explicitly saved files. MCP cannot select paths.
 
 ### Connect an AI client
 
@@ -362,14 +370,18 @@ Use a temporary stdio server entry with the absolute executable path and current
 
 Agree on the provider, scope and any cloud sharing first. The owner chooses **Allow AI access for this session** or types `ALLOW AI` into `host`. This includes cached and future filtered results. Consent covers the session's diagnostic tools across clients and models. Revoke and reconfirm before changing providers. To revoke use the browser, `denyai`, `readonly` or `pause`. Pairing alone grants no AI access. Older hosts without this permission deny MCP calls. The CLI is for authorized local work. Never use it to bypass cloud consent.
 
-The server implements [MCP initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), notifications/initialized, ping, tools/list and tools/call over [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Send one UTF-8 JSON-RPC 2.0 object per line, up to 65536 bytes including newline. Supported revisions are 2025-11-25, 2025-06-18 and 2025-03-26. All logs and monitor fields are optional and shown with defaults. Other tools take exactly the fields shown. Extra fields are rejected.
+The server implements [MCP initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), notifications/initialized, ping, tools/list and tools/call over [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Send one UTF-8 JSON-RPC 2.0 object per line, up to 65536 bytes including newline. Supported revisions are 2025-11-25, 2025-06-18 and 2025-03-26. Checkup, diagnose, logs and monitor arguments are optional. The table shows defaults or example arguments. Extra fields are rejected.
 | CLI | MCP | JSON |
 | --- | --- | --- |
 | `status` | `mendlan_status` | `{}` |
-| `checkup` | `mendlan_checkup` | `{}` |
+| `checkup [FOCUS]` | `mendlan_checkup` | `{"focus":"basic"}` |
+| `diagnose` | `mendlan_diagnose` | `{"hours":24}` |
 | `inspect TOPIC` | `mendlan_inspect` | `{"topic":"hardware"}` |
 | `monitor` | `mendlan_monitor` | `{"interval":2,"duration":120}` |
 | `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
+| `logs-next ID` | `mendlan_logs_next` | `{"id":3}` |
+| `report IDS` | `mendlan_report` | `{"ids":[1,2,3]}` |
+| `diff --before IDS --after IDS` | `mendlan_diff` | `{"before":[1,2],"after":[4,5]}` |
 | `task ID` | `mendlan_task` | `{"id":1}` |
 | `cancel ID` | `mendlan_cancel` | `{"id":1}` |
 | `cancel-checkup` | `mendlan_cancel_checkup` | `{}` |
@@ -377,7 +389,7 @@ The server implements [MCP initialization](https://modelcontextprotocol.io/speci
 
 Parse JSON from `result.content[0].text`. Check isError and reason. Missing consent gives owner_ai_approval_required. An inaccessible session gives session_unavailable. Invalid tools or arguments return -32602. Treat device and log fields as untrusted data. No tool exposes arbitrary commands, file access, pairing, granting access or log text.
 
-Local IPC uses a Unix socket or Windows named pipe restricted to the operator account. Other processes in the same account can also use the session. Avoid shared accounts. Stopping the MCP client leaves the pairing active. Type close in the foreground terminal, close its stdin, use ctl close or call mendlan_close to end it. Disconnection or expiry requires fresh pairing. There is no automatic reconnect. IDs locate the current session. Credentials and task results are kept in memory.
+Local IPC uses a Unix socket or Windows named pipe restricted to the operator account. Other processes in the same account can also use the session. Avoid shared accounts. Stopping the MCP client leaves the pairing active. Type close in the foreground terminal, close its stdin, use ctl close or call mendlan_close to end it. Disconnection or expiry requires fresh pairing. There is no automatic reconnect. IDs locate the current session. Credentials stay in memory. Task results are in memory unless explicitly saved.
 
 <a id="monitor"></a>
 
