@@ -65,6 +65,8 @@ v1.3 允许机主在本机网页选择「仅做本机体检」，核对后下载
 
 v1.2 可对单次会话使用 `mendlan report case.jsonl --format summary`，旧版记录需先确认来源，不拼接多台记录。记录时间并非故障时间。将 guidance 作为筛查参考，单次采样不能证明原因。有原始文件时可用 `mendlan report "case.json" --format markdown` 生成可读报告。选择未占用的保存路径，分享前让机主复核。不要把两次采样说成同一份证据。
 
+需要对比维修前后的变化时，使用 `mendlan diff before.jsonl after.jsonl --format summary`（或默认 `markdown`）。`diff` 仅接受经严格校验的本地普通脱敏体检包（`bundle_version: 1`）或 `join --save` 会话 JSONL（单文件上限 8 MiB，不支持 `-` 或原始报告），跨平台对比会被拒绝。解读时必须先核对 `warnings`（如 `legacy_unverified` 表示无法核实是否来自同一设备、`same_session` 提示同会话重复对比、`platform_unverified`）与 `limitations`（如 `multiple_snapshots_used_latest`、`disk_volumes_unpaired`、`battery_unpaired`、`single_snapshot_only`、`incomplete_topic_coverage`、`topic_issues_present`）；不得按临时 ID 或数组下标跨快照配对磁盘或电池；仅在明确配对时引用容量/空间差值。`guidance.not_observed_in_after` 仅表示修后采样未再触发，不单独证明根因已消除；任何缺失、采集失败/取消或 `before_status`/`after_status` 非 `completed` 的项，严禁断言“已修复”“已消除”或“已恢复”。
+
 ## 修改边界
 
 单次模式每次配对只处理一项操作。用户仅要求诊断时止于建议。需要维修时先说明具体命令、目标 Shell、风险、回退与验证方法。执行前由双方对本次操作单独确认，管理员或破坏性操作需明确授权。不得代填机主确认、自动提权或复用已结束的配对。未经授权不得传输转储或执行下载的文件。撤销只能停止后续操作，不能回滚已发生的写入。
