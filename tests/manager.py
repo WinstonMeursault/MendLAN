@@ -49,7 +49,7 @@ def initialize(client):
     send(proc, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
     tools = rpc(proc, "tools/list", {})["result"]["tools"]
     assert {x["name"] for x in tools} == {"mendlan_" + k for k in
-        ["status", "checkup", "inspect", "logs", "task", "cancel", "cancel_checkup", "close"]}
+        ["status", "checkup", "inspect", "monitor", "logs", "task", "cancel", "cancel_checkup", "close"]}
     return proc
 
 
@@ -109,6 +109,9 @@ with ExitStack() as cleanup:
     log = tool("logs", hours=1, limit=1)["id"]
     wait_for(lambda: tool("task", id=log)["event"] == "completed")
     assert "message" not in json.dumps(tool("task", id=log)["result"]["events"])
+    sampled = tool("monitor", interval=2, duration=2)["id"]
+    wait_for(lambda: tool("task", id=sampled)["event"] == "completed")
+    assert len(tool("task", id=sampled)["result"]["samples"]) == 1
     send(owner, "denyai")
     wait_for(lambda: not ctl("status")["ai_allowed"])
     assert tool("task", id=task)["reason"] == "owner_ai_approval_required"
