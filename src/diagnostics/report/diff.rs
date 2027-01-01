@@ -1,4 +1,6 @@
 //! 脱敏体检包与会话记录的维修前后对比模块。仅处理经 `case::parse` 校验的白名单数据。
+mod logs;
+
 use super::{
     Format,
     case::{self, CaseRecord, ParsedCase},
@@ -107,6 +109,7 @@ struct GuidanceDiff {
     new: Vec<GuidanceDiffItem>,
     persisting: Vec<GuidanceDiffItem>,
     not_observed_in_after: Vec<GuidanceDiffItem>,
+    not_comparable: Vec<GuidanceDiffItem>,
 }
 
 #[derive(Serialize)]
@@ -170,6 +173,7 @@ struct SetDiff {
 #[derive(Serialize)]
 struct SystemSummary {
     boot_utc: StringChange,
+    reboot_likely: bool,
     version: StringChange,
     build: StringChange,
     firmware: StringChange,
@@ -189,9 +193,9 @@ struct HardwareSummary {
 struct DriverProblemChange {
     class: String,
     code: u64,
-    before_count: usize,
-    after_count: usize,
-    delta: i64,
+    before_count: Option<usize>,
+    after_count: Option<usize>,
+    delta: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -221,7 +225,7 @@ struct DiskSummary {
     volume_count: UsizeDelta,
     low_space_volume_count: UsizeDelta,
     health_counts: HealthCountsPair,
-    smart_anomaly_count: UsizeDelta,
+    smart_anomaly_count: OptUsizeDelta,
     system_volume_paired: bool,
     system_volume_bytes_before: Option<u64>,
     system_volume_bytes_after: Option<u64>,
@@ -299,8 +303,8 @@ struct TruncatedPair {
 struct DiagnoseFindingChange {
     source: String,
     id: u64,
-    before_count: u64,
-    after_count: u64,
+    before_count: Option<u64>,
+    after_count: Option<u64>,
     delta: Option<i64>,
     before_latest_utc: Option<String>,
     after_latest_utc: Option<String>,
@@ -513,13 +517,9 @@ fn build_diff(before: &ParsedCase, after: &ParsedCase) -> io::Result<DiffReport>
     // 先检查 logs 多快照与后续失败状态（不放入 topics，但需反映到顶层 limitations）。
     if let (Some(b_logs), Some(a_logs)) =
         (selections_before.get("logs"), selections_after.get("logs"))
+        && (b_logs.later_attempt_failed || a_logs.later_attempt_failed)
     {
-        if b_logs.multiple_used_latest || a_logs.multiple_used_latest {
-            push_unique(&mut limitations, "multiple_snapshots_used_latest");
-        }
-        if b_logs.later_attempt_failed || a_logs.later_attempt_failed {
-            push_unique(&mut limitations, "later_attempt_failed");
-        }
+        push_unique(&mut limitations, "later_attempt_failed");
     }
 
     let mut topic_diffs = BTreeMap::new();
@@ -530,7 +530,13 @@ fn build_diff(before: &ParsedCase, after: &ParsedCase) -> io::Result<DiffReport>
         topic_diffs.insert(topic, diff);
     }
 
-    let guidance = build_guidance_diff(&selections_before, &selections_after);
+    let guidance = build_guidance_diff(
+        &selections_before,
+        &selections_after,
+        &before.records,
+        &after.records,
+        &mut limitations,
+    );
 
     let topics = TopicsMap {
         system: topic_diffs.remove("system").unwrap(),
@@ -923,8 +929,23 @@ fn timestamp_change(before: &Value, after: &Value, key: &str) -> io::Result<Stri
     })
 }
 
+fn reboot_likely(before: &Value, after: &Value) -> bool {
+    let read = |v: &Value| v.as_str().and_then(|s| case::timestamp(s).ok());
+    let (Some(old), Some(start), Some(new), Some(end)) = (
+        read(&before["boot_utc"]),
+        read(&before["collected_utc"]),
+        read(&after["boot_utc"]),
+        read(&after["collected_utc"]),
+    ) else {
+        return false;
+    };
+    // Both collection times must come from the device, allowing for second-level rounding.
+    old <= start && new - start > time::Duration::SECOND && new <= end
+}
+
 fn compare_system(before: &Value, after: &Value) -> io::Result<SystemSummary> {
     Ok(SystemSummary {
+        reboot_likely: reboot_likely(before, after),
         boot_utc: timestamp_change(before, after, "boot_utc")?,
         version: version_change(before, after, "version"),
         build: version_change(before, after, "build"),
@@ -999,6 +1020,18 @@ fn collect_problem_counts(data: &Value) -> BTreeMap<(String, u64), usize> {
     map
 }
 
+fn drivers_complete(data: &Value) -> bool {
+    data["problems"].as_array().is_some_and(|rows| {
+        data["problem_count"]
+            .as_u64()
+            .is_none_or(|n| n == rows.len() as u64)
+            && rows
+                .iter()
+                .all(|r| r["class"].is_string() && r["code"].is_u64())
+    }) && data["truncated"] != true
+        && collect_issues_set(data, true).is_empty()
+}
+
 fn compare_drivers(before: &Value, after: &Value) -> DriversSummary {
     let b_map = collect_problem_counts(before);
     let a_map = collect_problem_counts(after);
@@ -1006,15 +1039,17 @@ fn compare_drivers(before: &Value, after: &Value) -> DriversSummary {
     keys.extend(b_map.keys().cloned());
     keys.extend(a_map.keys().cloned());
     let mut problem_changes = Vec::new();
+    let b_ok = drivers_complete(before);
+    let a_ok = drivers_complete(after);
     for (class, code) in keys {
         let bc = b_map.get(&(class.clone(), code)).copied().unwrap_or(0);
         let ac = a_map.get(&(class.clone(), code)).copied().unwrap_or(0);
         problem_changes.push(DriverProblemChange {
             class,
             code,
-            before_count: bc,
-            after_count: ac,
-            delta: usize_delta(bc, ac),
+            before_count: b_ok.then_some(bc),
+            after_count: a_ok.then_some(ac),
+            delta: (b_ok && a_ok).then(|| usize_delta(bc, ac)),
         });
     }
     DriversSummary {
@@ -1078,20 +1113,35 @@ fn disk_health_counts(data: &Value) -> HealthCounts {
     counts
 }
 
-fn disk_smart_anomaly_count(data: &Value) -> usize {
-    let mut count = if let Some(arr) = data.get("smart_predict_failure").and_then(Value::as_array) {
-        arr.iter().filter(|v| *v == &Value::Bool(true)).count()
-    } else if let Some(arr) = data.get("physical_disks").and_then(Value::as_array) {
-        arr.iter()
-            .filter(|d| d.get("smart_predict_failure") == Some(&Value::Bool(true)))
-            .count()
-    } else {
-        0
-    };
-    if data.get("smart_status").and_then(Value::as_str) == Some("Failing") {
-        count += 1;
+fn disk_smart_anomaly_count(data: &Value) -> Option<usize> {
+    if collect_issues_set(data, false)
+        .iter()
+        .any(|i| i.starts_with("smart_"))
+        || data["truncated"] == true
+    {
+        return None;
     }
-    count
+    if let Some(values) = data["smart_predict_failure"].as_array() {
+        // The Windows collector returns at most 16 predictions.
+        if values.is_empty() || values.len() >= 16 || !values.iter().all(Value::is_boolean) {
+            return None;
+        }
+        return Some(values.iter().filter(|v| **v == true).count());
+    }
+    match data["smart_status"].as_str() {
+        Some("Failing") => Some(1),
+        Some("Verified") => Some(0),
+        _ => {
+            let disks = data["physical_disks"].as_array()?;
+            if disks.is_empty() {
+                return None;
+            }
+            disks
+                .iter()
+                .map(|d| d["smart_predict_failure"].as_bool().map(usize::from))
+                .sum()
+        }
+    }
 }
 
 fn extract_system_volume(data: &Value) -> Option<(u64, u64)> {
@@ -1163,10 +1213,10 @@ fn compare_disk(
             before: disk_health_counts(before),
             after: disk_health_counts(after),
         },
-        smart_anomaly_count: UsizeDelta {
+        smart_anomaly_count: OptUsizeDelta {
             before: b_smart,
             after: a_smart,
-            delta: usize_delta(b_smart, a_smart),
+            delta: b_smart.zip(a_smart).map(|(b, a)| usize_delta(b, a)),
         },
         system_volume_paired: paired,
         system_volume_bytes_before: b_bytes,
@@ -1512,6 +1562,14 @@ fn is_diagnose_truncated(data: &Value) -> bool {
         || data.get("timeline_truncated").and_then(Value::as_bool) == Some(true)
 }
 
+fn events_complete(data: &Value) -> bool {
+    data["truncated"] != true
+        && data["coverage"]["truncated"] != true
+        && collect_issues_set(data, true)
+            .iter()
+            .all(|i| i == "drivers_limit")
+}
+
 fn compare_diagnose(
     before: &Value,
     after: &Value,
@@ -1525,6 +1583,8 @@ fn compare_diagnose(
     keys.extend(a_map.keys().cloned());
 
     let mut finding_changes = Vec::new();
+    let b_ok = events_complete(before);
+    let a_ok = events_complete(after);
     for (source, id) in keys {
         let (bc, bt) = b_map
             .get(&(source.clone(), id))
@@ -1537,9 +1597,9 @@ fn compare_diagnose(
         finding_changes.push(DiagnoseFindingChange {
             source,
             id,
-            before_count: bc,
-            after_count: ac,
-            delta: i64_delta(Some(bc), Some(ac)),
+            before_count: b_ok.then_some(bc),
+            after_count: a_ok.then_some(ac),
+            delta: i64_delta(b_ok.then_some(bc), a_ok.then_some(ac)),
             before_latest_utc: bt.map(|(_, s)| s),
             after_latest_utc: at.map(|(_, s)| s),
         });
@@ -1557,11 +1617,13 @@ fn compare_diagnose(
             before
                 .get("event_count")
                 .and_then(Value::as_u64)
-                .or_else(|| before.get("coverage")?.get("count")?.as_u64()),
+                .or_else(|| before.get("coverage")?.get("count")?.as_u64())
+                .filter(|_| b_ok),
             after
                 .get("event_count")
                 .and_then(Value::as_u64)
-                .or_else(|| after.get("coverage")?.get("count")?.as_u64()),
+                .or_else(|| after.get("coverage")?.get("count")?.as_u64())
+                .filter(|_| a_ok),
         ),
         driver_count: u64_delta_struct(
             before
@@ -1713,52 +1775,33 @@ fn compare_monitor(before: &CaseRecord, after: &CaseRecord) -> MonitorSummary {
     }
 }
 
-fn extract_side_guidance(
-    selections: &BTreeMap<&'static str, SnapshotSelection<'_>>,
-) -> Vec<GuidanceKey> {
-    let mut keys = Vec::new();
-    let mut seen = BTreeSet::new();
-    for kind in GUIDANCE_KINDS {
-        let Some(sel) = selections.get(kind) else {
-            continue;
-        };
-        if sel.status != "completed" {
-            continue;
-        }
-        let Some(rec) = sel.record else {
-            continue;
-        };
-        for item in &rec.guidance {
-            let (Some(obs), Some(hyp), Some(sug)) = (
-                item.get("observation").and_then(Value::as_str),
-                item.get("hypothesis").and_then(Value::as_str),
-                item.get("suggestion").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            let key = GuidanceKey {
-                kind: kind.to_string(),
-                observation: obs.to_string(),
-                hypothesis: hyp.to_string(),
-                suggestion: sug.to_string(),
-            };
-            if seen.insert(key.clone()) {
-                keys.push(key);
-            }
-        }
+fn guidance_keys(rec: &CaseRecord) -> impl Iterator<Item = GuidanceKey> + '_ {
+    rec.guidance.iter().filter_map(|item| {
+        Some(GuidanceKey {
+            kind: rec.kind.clone(),
+            observation: item["observation"].as_str()?.to_owned(),
+            hypothesis: item["hypothesis"].as_str()?.to_owned(),
+            suggestion: item["suggestion"].as_str()?.to_owned(),
+        })
+    })
+}
+
+fn insufficient(kind: &str, data: &Value) -> bool {
+    match kind {
+        "drivers" => !drivers_complete(data),
+        "diagnose" => !events_complete(data),
+        "disk" => disk_smart_anomaly_count(data).is_none(),
+        _ => false,
     }
-    keys
 }
 
 fn build_guidance_diff(
     before: &BTreeMap<&'static str, SnapshotSelection<'_>>,
     after: &BTreeMap<&'static str, SnapshotSelection<'_>>,
+    b_records: &[CaseRecord],
+    a_records: &[CaseRecord],
+    limitations: &mut Vec<&'static str>,
 ) -> GuidanceDiff {
-    let b_keys = extract_side_guidance(before);
-    let a_keys = extract_side_guidance(after);
-    let b_set: BTreeSet<GuidanceKey> = b_keys.iter().cloned().collect();
-    let a_set: BTreeSet<GuidanceKey> = a_keys.iter().cloned().collect();
-
     let status_for = |map: &BTreeMap<&'static str, SnapshotSelection<'_>>, kind: &str| {
         map.get(kind).map_or("missing", |s| s.status)
     };
@@ -1771,27 +1814,50 @@ fn build_guidance_diff(
         suggestion: k.suggestion,
     };
 
-    let mut new = Vec::new();
-    let mut persisting = Vec::new();
-    let mut not_observed_in_after = Vec::new();
-
-    for k in a_keys {
-        if b_set.contains(&k) {
-            persisting.push(make_item(k));
+    let mut new = BTreeSet::new();
+    let mut persisting = BTreeSet::new();
+    let mut absent = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
+    let mut compare = |b: Option<&CaseRecord>, a: Option<&CaseRecord>| {
+        let keys = |r: Option<&CaseRecord>| {
+            r.into_iter()
+                .flat_map(guidance_keys)
+                .collect::<BTreeSet<_>>()
+        };
+        let left = keys(b);
+        let right = keys(a);
+        persisting.extend(left.intersection(&right).cloned());
+        let limited = |r: &CaseRecord| r.event == "completed" && insufficient(&r.kind, &r.data);
+        if b.is_some_and(limited) {
+            unknown.extend(right.difference(&left).cloned());
         } else {
-            new.push(make_item(k));
+            new.extend(right.difference(&left).cloned());
         }
-    }
-    for k in b_keys {
-        if !a_set.contains(&k) {
-            not_observed_in_after.push(make_item(k));
+        if a.is_some_and(limited) {
+            unknown.extend(left.difference(&right).cloned());
+        } else {
+            absent.extend(left.difference(&right).cloned());
         }
+    };
+    for kind in DIFF_TOPICS {
+        compare(before[kind].record, after[kind].record);
     }
-
+    let unmatched = logs::compare(b_records, a_records, limitations, |b, a| {
+        compare(Some(b), Some(a))
+    });
+    unknown.extend(unmatched);
+    // Multiple queries can trigger the same advice. Avoid contradictory conclusions.
+    unknown.extend(new.intersection(&absent).cloned());
+    let uncertain = |k: &GuidanceKey| unknown.contains(k) || persisting.contains(k);
+    new.retain(|k| !uncertain(k));
+    absent.retain(|k| !uncertain(k));
+    unknown.retain(|k| !persisting.contains(k));
+    let items = |keys: BTreeSet<GuidanceKey>| keys.into_iter().map(make_item).collect();
     GuidanceDiff {
-        new,
-        persisting,
-        not_observed_in_after,
+        new: items(new),
+        persisting: items(persisting),
+        not_observed_in_after: items(absent),
+        not_comparable: items(unknown),
     }
 }
 
@@ -1813,6 +1879,7 @@ fn format_utc_range(range: &UtcRange) -> String {
 
 fn limitation_description(code: &str) -> &'static str {
     match code {
+        "logs_not_comparable" => "部分日志查询范围不同或采集不完整，无法比较",
         "multiple_snapshots_used_latest" => {
             "同一文件内存在多条已完成快照，已按顺序确定性选取最后一条已完成记录"
         }
@@ -1839,6 +1906,10 @@ fn render_markdown(report: &DiffReport) -> String {
         format_utc_range(&report.before.recorded_utc_range),
         report.after.record_count,
         format_utc_range(&report.after.recorded_utc_range),
+    );
+    let _ = writeln!(
+        out,
+        "请确认两份记录来自同一设备。会话标识和平台信息无法验证设备身份。"
     );
     if report.legacy_unverified {
         let _ = writeln!(
@@ -1920,6 +1991,13 @@ fn render_markdown(report: &DiffReport) -> String {
         }
     }
 
+    if !report.guidance.not_comparable.is_empty() {
+        let _ = writeln!(out, "\n### 数据不足，无法比较");
+        for item in &report.guidance.not_comparable {
+            let _ = writeln!(out, "- `{}` {}", item.kind, item.observation);
+        }
+    }
+
     let _ = writeln!(out, "\n## 主题对比明细");
     let topic_pairs: [(&str, &TopicDiff); 10] = [
         ("system", &report.topics.system),
@@ -1974,8 +2052,10 @@ fn render_markdown(report: &DiffReport) -> String {
                     "- `boot_utc`：{} -> {}{}",
                     s.boot_utc.before.as_deref().unwrap_or("无"),
                     s.boot_utc.after.as_deref().unwrap_or("无"),
-                    if s.boot_utc.changed == Some(true) {
-                        "（启动时间变化，表明两次采样期间发生过系统重启）"
+                    if s.reboot_likely {
+                        "（时间线与两次采样之间发生系统重启相符，请结合事件记录确认）"
+                    } else if s.boot_utc.changed == Some(true) {
+                        "（启动时间变化，请结合事件记录确认）"
                     } else {
                         ""
                     }
@@ -2033,9 +2113,9 @@ fn render_markdown(report: &DiffReport) -> String {
                         "  - `{}` code {}: {} -> {}（差值 {}）",
                         c.class,
                         c.code,
-                        c.before_count,
-                        c.after_count,
-                        fmt_signed(c.delta)
+                        fmt_count(c.before_count),
+                        fmt_count(c.after_count),
+                        fmt_signed_opt(c.delta)
                     );
                 }
                 render_issues_md(&mut out, &s.issues);
@@ -2050,8 +2130,8 @@ fn render_markdown(report: &DiffReport) -> String {
                     s.low_space_volume_count.before,
                     s.low_space_volume_count.after,
                     fmt_signed(s.low_space_volume_count.delta),
-                    s.smart_anomaly_count.before,
-                    s.smart_anomaly_count.after
+                    fmt_count(s.smart_anomaly_count.before),
+                    fmt_count(s.smart_anomaly_count.after)
                 );
                 let _ = writeln!(
                     out,
@@ -2181,8 +2261,8 @@ fn render_markdown(report: &DiffReport) -> String {
                         "  - `{} #{}`：{} -> {}（差值 {}，最新 UTC：{} -> {}）",
                         f.source,
                         f.id,
-                        f.before_count,
-                        f.after_count,
+                        fmt_count(f.before_count),
+                        fmt_count(f.after_count),
                         fmt_signed_opt(f.delta),
                         f.before_latest_utc.as_deref().unwrap_or("无"),
                         f.after_latest_utc.as_deref().unwrap_or("无")
@@ -2258,6 +2338,10 @@ fn fmt_f64_opt(v: Option<f64>) -> String {
         Some(x) => format!("{x:.2}"),
         None => "无".to_string(),
     }
+}
+
+fn fmt_count(n: Option<impl ToString>) -> String {
+    n.map_or_else(|| "数据不足，无法比较".into(), |v| v.to_string())
 }
 
 fn fmt_f64_delta(v: Option<f64>) -> String {
@@ -2619,8 +2703,8 @@ mod tests {
         assert_eq!(d.system_volume_free_bytes_delta, Some(350));
         assert_eq!(d.low_space_volume_count.before, 1);
         assert_eq!(d.low_space_volume_count.after, 0);
-        assert_eq!(d.smart_anomaly_count.before, 1);
-        assert_eq!(d.smart_anomaly_count.after, 0);
+        assert_eq!(d.smart_anomaly_count.before, Some(1));
+        assert_eq!(d.smart_anomaly_count.after, Some(0));
 
         // 多个 system: true 时必须拒配
         let ambig_a = parse_lines(&[make_record_line(
@@ -2976,22 +3060,23 @@ mod tests {
         };
         assert_eq!(drv.problem_changes.len(), 2);
         assert_eq!(drv.problem_changes[0].class, "DISPLAY");
-        assert_eq!(drv.problem_changes[0].delta, -1);
+        assert_eq!(drv.problem_changes[0].delta, Some(-1));
         assert_eq!(drv.problem_changes[1].class, "NET");
-        assert_eq!(drv.problem_changes[1].delta, 0);
+        assert_eq!(drv.problem_changes[1].delta, Some(0));
 
         let Some(TopicSummary::Diagnose(diag)) = rep.topics.diagnose.summary.as_ref() else {
             panic!("expected diagnose");
         };
-        // u64::MAX - 0 超出 i64::MAX，应安全返回 None
+        // 事件采样受限，不能计算差值。
         assert_eq!(diag.event_count.delta, None);
+        assert_eq!(i64_delta(Some(0), Some(u64::MAX)), None);
         assert!(diag.truncated.before);
         assert!(!diag.truncated.after);
         assert!(rep.limitations.contains(&"diagnose_truncated"));
         assert!(rep.limitations.contains(&"topic_issues_present"));
         assert_eq!(diag.finding_changes.len(), 1);
-        assert_eq!(diag.finding_changes[0].before_count, 3);
-        assert_eq!(diag.finding_changes[0].after_count, u64::MAX);
+        assert_eq!(diag.finding_changes[0].before_count, None);
+        assert_eq!(diag.finding_changes[0].after_count, Some(u64::MAX));
         assert_eq!(diag.finding_changes[0].delta, None);
         // .500Z 比 .05Z 更晚，不能用字典序误判
         assert_eq!(
@@ -3170,7 +3255,7 @@ mod tests {
         assert_eq!(sys.version.after, None);
 
         let md = render_markdown(&rep);
-        assert!(md.contains("启动时间变化，表明两次采样期间发生过系统重启"));
+        assert!(md.contains("启动时间变化，请结合事件记录确认"));
         assert!(!md.contains("evil.example"));
         assert!(!md.contains('\x1b'));
         assert!(!md.contains("rm -rf"));

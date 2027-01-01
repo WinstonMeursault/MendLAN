@@ -79,6 +79,39 @@ pub(crate) fn reason(s: &str) -> &str {
     }
 }
 
+// Restrict each field to recognizable release formats. A generic token can be a hostname.
+fn release_version<'a>(field: &str, raw: &'a str) -> Option<&'a str> {
+    let v = super::super::hardware::version(raw)?;
+    let digits = |s: &str| (1..=5).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let numeric = |s: &str| s.split('.').count() <= 3 && s.split('.').all(digits);
+    let valid = match field {
+        "firmware" => {
+            numeric(v)
+                || v.split_once('.').is_some_and(|(prefix, n)| {
+                    prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_uppercase() && digits(n)
+                })
+        }
+        "build" => {
+            numeric(v)
+                || matches!(v.as_bytes(), [b'0'..=b'9', b'0'..=b'9', b'A'..=b'Z', ..] if digits(&v[3..]))
+        }
+        "version" | "os_version" => {
+            let base = match v.split_once('-') {
+                Some((n, "arm64" | "x86" | "amd64" | "x64")) => n,
+                Some(_) => return None,
+                None => v,
+            };
+            numeric(base)
+                || matches!(
+                    base.as_bytes(),
+                    [b'0'..=b'9', b'0'..=b'9', b'H', b'1' | b'2']
+                )
+        }
+        _ => false,
+    };
+    valid.then_some(v)
+}
+
 // Do not copy arbitrary keys, provider strings, cursor contents or narrative text.
 pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
     if depth > 3 {
@@ -179,7 +212,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 _ => json!("other"),
             },
             "build" | "firmware" | "os_version" | "version" if v.is_string() => {
-                let Some(ver) = super::super::hardware::version(v.as_str().unwrap()) else {
+                let Some(ver) = release_version(k, v.as_str().unwrap()) else {
                     continue;
                 };
                 json!(ver)

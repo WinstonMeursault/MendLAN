@@ -267,6 +267,7 @@ fn normal_bundle_and_join_diff_summary_and_markdown() {
     let sess_b = "fedcba9876543210fedcba9876543210";
 
     let before_rows = make_bundle(sess_a, "2026-12-30T10:00:00Z", "windows", |m| {
+        m.get_mut("system").unwrap()["collected_utc"] = json!("2026-12-30T10:00:00Z");
         m.get_mut("system").unwrap()["firmware"] = json!("F.10");
         m.get_mut("drivers").unwrap()["problem_count"] = json!(1);
         m.get_mut("drivers").unwrap()["problems"] = json!([{"class": "DISPLAY", "code": 43}]);
@@ -276,7 +277,8 @@ fn normal_bundle_and_join_diff_summary_and_markdown() {
     });
     let after_rows = make_bundle(sess_b, "2026-12-31T10:00:00Z", "windows", |m| {
         m.get_mut("system").unwrap()["boot_utc"] = json!("2026-12-31T08:30:00Z");
-        // 含注入的恶意版本号必须被 hardware::version() 过滤丢弃
+        m.get_mut("system").unwrap()["collected_utc"] = json!("2026-12-31T10:00:00Z");
+        // 含注入的恶意版本号必须被过滤丢弃
         m.get_mut("system").unwrap()["firmware"] = json!(format!("F.12 {SENTINEL_LINK}"));
         m.get_mut("hardware").unwrap()["memory_bytes"] = json!(34_359_738_368u64);
         m.get_mut("hardware").unwrap()["gpu"] =
@@ -355,6 +357,7 @@ fn normal_bundle_and_join_diff_summary_and_markdown() {
         assert!(md.contains("## 客观声明"));
         assert!(md.contains("单次快照仅供参考"));
         assert!(md.contains("系统重启"));
+        assert!(md.contains("请确认两份记录来自同一设备"));
         assert!(!md.contains("Some(") && !md.contains("None"));
         assert!(!md.contains(sess_a) && !md.contains(sess_b));
         assert_no_sentinels(&md);
@@ -1423,4 +1426,190 @@ fn monitor_topic_diff_metrics_gaps_and_issues() {
     let md = String::from_utf8(diff_cmd(&p_a, &p_b, Some("markdown")).stdout).unwrap();
     assert!(md.contains("### monitor"));
     assert!(md.contains("missed_slot"));
+}
+
+fn sample(id: u8, kind: &str, mut data: Value) -> Value {
+    data["topic"] = json!(kind);
+    data["platform"] = json!("windows");
+    join_row(
+        id,
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        Some("2026-12-30T12:00:00Z"),
+        kind,
+        Some("completed"),
+        None,
+        data,
+    )
+}
+
+fn compare_samples(before: &[Value], after: &[Value]) -> (Value, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let b = write_jsonl(dir.path(), "b.jsonl", before);
+    let a = write_jsonl(dir.path(), "a.jsonl", after);
+    let summary = diff_summary(&b, &a);
+    let md = diff_cmd(&b, &a, None);
+    assert!(md.status.success());
+    (summary, String::from_utf8(md.stdout).unwrap())
+}
+
+#[test]
+fn regression_missing_partial_and_zero_readings() {
+    let before = [
+        sample(1, "disk", json!({"smart_predict_failure":[true]})),
+        sample(
+            2,
+            "drivers",
+            json!({"problem_count":1,"problems":[{"class":"DISPLAY","code":43}]}),
+        ),
+        sample(
+            3,
+            "diagnose",
+            json!({"event_count":7,"findings":[{"source":"Display","id":4101,"count":7}]}),
+        ),
+    ];
+    let mut after = [
+        sample(1, "disk", json!({"smart_predict_failure":[false]})),
+        sample(2, "drivers", json!({"problem_count":0,"problems":[]})),
+        sample(3, "diagnose", json!({"event_count":0,"findings":[]})),
+    ];
+    let (j, _) = compare_samples(&before, &after);
+    let t = &j["topics"];
+    assert_eq!(t["disk"]["summary"]["smart_anomaly_count"]["delta"], -1);
+    assert_eq!(t["drivers"]["summary"]["problem_changes"][0]["delta"], -1);
+    assert_eq!(t["diagnose"]["summary"]["finding_changes"][0]["delta"], -7);
+    after[0] = sample(1, "disk", json!({"issues":["smart_unavailable"]}));
+    after[1] = sample(
+        2,
+        "drivers",
+        json!({"problem_count":25,"problems":vec![json!({"class":"NET","code":10});24]}),
+    );
+    after[2]["result"]["issues"] = json!(["events_access_denied"]);
+    let (j, md) = compare_samples(&before, &after);
+    let t = &j["topics"];
+    for (change, field) in [
+        (&t["disk"]["summary"]["smart_anomaly_count"], "after"),
+        (
+            &t["drivers"]["summary"]["problem_changes"][0],
+            "after_count",
+        ),
+        (
+            &t["diagnose"]["summary"]["finding_changes"][0],
+            "after_count",
+        ),
+        (&t["diagnose"]["summary"]["event_count"], "after"),
+    ] {
+        assert_eq!(change.get(field), Some(&Value::Null));
+        assert_eq!(change.get("delta"), Some(&Value::Null));
+    }
+    assert_eq!(j["guidance"]["not_comparable"].as_array().unwrap().len(), 3);
+    assert_eq!(j["guidance"]["not_observed_in_after"], json!([]));
+    assert!(md.contains("SMART 异常：1 -> 数据不足"));
+    assert!(md.contains("DISPLAY` code 43: 1 -> 数据不足"));
+    assert!(md.contains("Display #4101`：7 -> 数据不足"));
+}
+
+#[test]
+fn regression_log_scopes() {
+    let app = sample(
+        1,
+        "logs",
+        json!({"query":{"messages":false,"channel":"application","level":"info","from":"2026-12-30T09:00:00Z","to":"2026-12-30T10:00:00Z","page":1,"limit":20,"id":[1000,1002]},"events":[{"source":"Application Error","id":1000,"time":"2026-12-30T09:30:00Z"}]}),
+    );
+    let mut system = app.clone();
+    system["result"]["query"]["channel"] = json!("system");
+    system["result"]["events"] = json!([]);
+    let before = [app.clone()];
+    let mut empty = app.clone();
+    empty["result"]["events"] = json!([]);
+    let (j, _) = compare_samples(&before, &[empty]);
+    assert_eq!(j["guidance"]["not_observed_in_after"][0]["kind"], "logs");
+    let mut shifted = app.clone();
+    shifted["result"]["query"]["from"] = json!("2026-12-31T09:00:00Z");
+    shifted["result"]["query"]["to"] = json!("2026-12-31T10:00:00Z");
+    shifted["result"]["events"][0]["time"] = json!("2026-12-31T09:30:00Z");
+    shifted["result"]["query"]["id"] = json!([1002, 1000]);
+    for mut rows in [[shifted.clone(), system.clone()], [system.clone(), shifted]] {
+        rows[1]["id"] = json!(2);
+        let (j, _) = compare_samples(&before, &rows);
+        assert_eq!(j["guidance"]["persisting"][0]["kind"], "logs");
+        assert_eq!(j["guidance"]["not_observed_in_after"], json!([]));
+    }
+    for (field, value) in [
+        ("channel", json!("system")),
+        ("source", json!("Application Error")),
+        ("id", json!([1000])),
+        ("level", json!("error")),
+        ("page", json!(2)),
+        ("limit", json!(5)),
+        ("from", json!("2026-12-30T08:00:00Z")),
+        ("has_more", json!(true)),
+        ("truncated", json!(true)),
+    ] {
+        let mut row = app.clone();
+        row["result"]["events"] = json!([]);
+        if matches!(field, "has_more" | "truncated") {
+            row["result"][field] = value;
+        } else {
+            row["result"]["query"][field] = value;
+        }
+        let (j, md) = compare_samples(&before, &[row]);
+        assert_eq!(
+            j["guidance"]["not_comparable"][0]["kind"], "logs",
+            "{field}"
+        );
+        assert_eq!(j["guidance"]["not_observed_in_after"], json!([]));
+        assert!(md.contains("无法比较"));
+    }
+}
+
+#[test]
+fn regression_boot_interval() {
+    let first = sample(
+        1,
+        "system",
+        json!({"boot_utc":"2026-12-30T07:00:00Z","collected_utc":"2026-12-30T08:00:00Z"}),
+    );
+    for (boot, at, likely) in [
+        ("07:00:01", Some("10:00:00"), false),
+        ("09:00:00", None, false),
+        ("09:00:00", Some("10:00:00"), true),
+        ("11:00:00", Some("10:00:00"), false),
+    ] {
+        let second = sample(
+            1,
+            "system",
+            json!({"boot_utc":format!("2026-12-30T{boot}Z"),"collected_utc":at.map(|s|format!("2026-12-30T{s}Z"))}),
+        );
+        let (_, md) = compare_samples(std::slice::from_ref(&first), &[second]);
+        assert_eq!(md.contains("重启"), likely);
+        assert!(md.contains("事件记录"));
+    }
+}
+
+#[test]
+fn regression_version_privacy() {
+    let good = sample(
+        1,
+        "system",
+        json!({"firmware":"F.12","version":"10.0.26100","build":"24D81"}),
+    );
+    for raw in [
+        "customer-host42.example.org",
+        "192.168.1.1",
+        "SN12345678",
+        "PC-9988",
+    ] {
+        let bad = sample(
+            1,
+            "system",
+            json!({"firmware":raw,"version":raw,"build":raw}),
+        );
+        let (j, md) = compare_samples(std::slice::from_ref(&good), &[bad]);
+        for text in [j.to_string(), md] {
+            assert!(!text.contains(raw));
+            for safe in ["F.12", "10.0.26100", "24D81"] {
+                assert!(text.contains(safe));
+            }
+        }
+    }
 }
