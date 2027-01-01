@@ -51,6 +51,17 @@ with ExitStack() as cleanup:
     page.goto(host.stderr.readline().decode().split()[1])
     page.wait_for_selector("#start")
     assert "#" not in page.url
+    page.click("#checkup")
+    page.wait_for_selector("#download", timeout=300000)
+    page.click("summary")
+    preview = page.text_content("#preview")
+    assert len(preview.splitlines()) == 9
+    with page.expect_download() as download:
+        page.click("#download")
+    assert download.value.path().read_bytes() == preview.encode()
+    page.click("#stop")
+    page.wait_for_selector("#start")
+    assert not page.text_content("#preview")
     client = connect()
     page.click("#stop")
     send("YES")

@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, io};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
+    bundle_version: Option<u8>,
     id: u8,
     kind: String,
     focus: Option<String>,
@@ -57,7 +58,7 @@ fn reason(s: &str) -> &str {
 }
 
 // Do not copy arbitrary keys, provider strings, cursor contents or narrative text.
-fn facts(data: &Value, depth: usize) -> io::Result<Value> {
+pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
     if depth > 3 {
         return Err(invalid());
     }
@@ -239,11 +240,34 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
     let mut records = vec![];
     let mut session = None;
     let mut platform = None;
+    let mut bundle = false;
     for line in std::str::from_utf8(bytes).map_err(|_| invalid())?.lines() {
         if line.len() > 65535 {
             return Err(invalid());
         }
         let row: Row = serde_json::from_str(line).map_err(|_| invalid())?;
+        if records.is_empty() {
+            bundle = row.bundle_version.is_some();
+        }
+        if bundle != row.bundle_version.is_some() {
+            return Err(invalid());
+        }
+        if let Some(version) = row.bundle_version {
+            if version != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "unsupported offline bundle version",
+                ));
+            }
+            if row.id as usize != records.len() + 1
+                || super::offline::KINDS.get(records.len()).copied() != Some(row.kind.as_str())
+                || row.session.is_none()
+                || row.focus.as_deref() != Some("basic")
+                || row.event.is_none()
+            {
+                return Err(invalid());
+            }
+        }
         if !(1..=32).contains(&row.id) || !ids.insert(row.id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -312,7 +336,7 @@ pub(super) fn emit(bytes: &[u8], format: Format) -> io::Result<()> {
             json!({"id":row.id,"kind":kind,"event":state,"recorded_utc":recorded,"focus":focus,"data":data,"guidance":guidance}),
         );
     }
-    if records.is_empty() {
+    if records.is_empty() || (bundle && records.len() != super::offline::KINDS.len()) {
         return Err(invalid());
     }
     let legacy = session.is_none();

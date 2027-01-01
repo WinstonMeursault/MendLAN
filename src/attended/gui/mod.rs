@@ -21,6 +21,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     State,
+    Checkup,
     Exit,
     Start {
         ip: Ipv4Addr,
@@ -56,6 +57,46 @@ struct Shared {
     stop: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     state: Mutex<Value>,
+}
+
+struct LocalCheck {
+    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<Value>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl LocalCheck {
+    fn start() -> Self {
+        use crate::diagnostics::{inspect, report::offline};
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(json!({"phase":"offline"})));
+        let view = state.clone();
+        let flag = stop.clone();
+        let worker = thread::spawn(move || {
+            let result = offline::collect(&|| flag.load(Ordering::Acquire), |i, kind| {
+                *view.lock().unwrap() =
+                    json!({"phase":"offline","kind":kind,"index":i+1,"total":offline::KINDS.len()});
+            });
+            *view.lock().unwrap() = match result {
+                Ok(text) => json!({"phase":"offline","preview":text}),
+                Err(e) => json!({"phase":"offline","failure":inspect::reason(&e)}),
+            };
+        });
+        Self {
+            stop,
+            state,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for LocalCheck {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 struct Run {
@@ -272,6 +313,7 @@ pub fn run(no_open: bool) -> io::Result<()> {
     }
     let mut deadline = Instant::now() + Duration::from_secs(120);
     let mut run: Option<Run> = None;
+    let mut local: Option<LocalCheck> = None;
     let mut generation = 0u64;
     let mut reason = "ready";
     while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
@@ -341,11 +383,23 @@ pub fn run(no_open: bool) -> io::Result<()> {
                 break;
             }
             _ if header(&req, "X-Session") != Some(&generation.to_string()) => false,
+            Action::Checkup if run.is_none() && local.is_none() => {
+                local = Some(LocalCheck::start());
+                generation += 1;
+                true
+            }
+            Action::Stop if local.is_some() => {
+                local = None;
+                generation += 1;
+                reason = "ready";
+                true
+            }
             Action::Start {
                 ip,
                 minutes,
                 announce,
             } if run.is_none()
+                && local.is_none()
                 && (1..=120).contains(&minutes)
                 && interfaces.iter().any(|i| i.0 == ip) =>
             {
@@ -379,6 +433,7 @@ pub fn run(no_open: bool) -> io::Result<()> {
         let state = run
             .as_ref()
             .map(|r| r.shared.state.lock().unwrap().clone())
+            .or_else(|| local.as_ref().map(|r| r.state.lock().unwrap().clone()))
             .unwrap_or_else(|| json!({"phase":"idle","reason":reason}));
         let body = json!({"ok":valid,"session":generation,"admin":admin,"interfaces":interfaces,"state":state});
         respond(req, 200, "application/json", &body.to_string());

@@ -17,6 +17,15 @@
 <select id="minutes"><option value="15">15 分钟</option><option value="30" selected>30 分钟</option><option value="60">1 小时</option><option value="120">2 小时</option></select>
 <label class="check"><input type="checkbox" id="announce">允许同一网络内的维修端发现这台电脑</label>
 <button id="start" class="primary wide">开始等待连接　→</button>
+<button class="wide" id="checkup">仅做本机体检</button>
+</div>
+<div id="offline" hidden>
+<progress id="meter" aria-label="体检进度"></progress>
+<div id="results" hidden>
+<div id="checks"></div>
+<details><summary>查看完整导出内容</summary><pre id="preview"></pre></details>
+<button id="download" class="primary wide">下载脱敏包</button>
+</div>
 </div>
 <div id="waiting" hidden>
 <pre id="address"></pre>

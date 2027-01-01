@@ -5,6 +5,7 @@ history.replaceState(null, "", "/");
 const headers = {Authorization: "Bearer " + token};
 let session = 0, busy = false, previousTasks, ticket, ended = false;
 
+const labels = {logs:"日志索引", log_messages:"日志正文", command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"};
 const endings = {
   ready: ["开启现场协助", "选择与维修端相同的网络，开始后将生成临时连接地址。"],
   cancelled: ["已取消等待", "本机已停止监听。需要协助时可重新开始。"],
@@ -32,13 +33,38 @@ function render(data) {
     session = data.session;
   }
   $("priv").textContent = admin ? "注意，当前程序具有管理员权限。" : "";
-  $("badge").textContent = {idle:"未连接", waiting:"等待中", connecting:"连接中", pairing:"待核对", active:status?.paused ? "已暂停" : "已配对"}[phase];
-  for (const name of ["idle", "waiting", "pairing", "active"]) $(name).hidden = phase !== name;
+  $("badge").textContent = {offline:"本机体检",idle:"未连接", waiting:"等待中", connecting:"连接中", pairing:"待核对", active:status?.paused ? "已暂停" : "已配对"}[phase];
+  for (const name of ["idle", "offline", "waiting", "pairing", "active"]) $(name).hidden = phase !== name;
   $("history").hidden = phase !== "active";
   $("stop").hidden = phase === "idle";
   $("stop").textContent = phase === "pairing" ? "拒绝连接" : phase === "active" ? "结束协助" : "取消等待";
   const title = $("title"), tip = $("tip");
-  if (phase === "idle") {
+  if (phase !== "offline") {
+    $("preview").textContent = $("checks").textContent = "";
+    $("results").hidden = true;
+  }
+  if (phase === "offline") {
+    const {preview, failure, index, total, kind} = state;
+    $("meter").hidden = !!(failure || preview);
+    $("results").hidden = !preview;
+    $("stop").textContent = preview || failure ? "清除并返回" : "取消体检";
+    title.textContent = failure ? "体检未完成" : preview ? "核对体检结果" : "正在检查本机";
+    tip.textContent = failure ? "采集失败，请检查权限后重试。" : preview ?
+      "仅保存在内存中。包内可能包含硬件型号和时间，请核对后再分享。" :
+      (kind ? index + " / " + total + "　" + labels[kind] : "准备中");
+    $("meter").max = total || 9;
+    $("meter").value = (index || 1) - 1;
+    if (preview && $("preview").textContent !== preview) {
+      $("preview").textContent = preview;
+      $("checks").textContent = "";
+      for (const row of preview.trim().split("\n").map(JSON.parse)) {
+        const item = document.createElement("div");
+        const issues = [row.reason, row.result?.issue, ...(row.result?.issues || [])].filter(Boolean);
+        item.textContent = labels[row.kind] + "　" + (issues.length ? issues.join(", ") : "已完成");
+        $("checks").append(item);
+      }
+    }
+  } else if (phase === "idle") {
     [title.textContent, tip.textContent] = endings[state.reason] || endings.ready;
     $("line").textContent = $("code").textContent = $("phrase").value = "";
   } else if (phase === "waiting") {
@@ -90,7 +116,7 @@ function render(data) {
       $("tasks").textContent = tasks.length ? "" : "暂无任务";
       for (const t of tasks) {
         const row = document.createElement("div");
-        const label = {logs:"日志索引", log_messages:"日志正文", command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"}[t.kind];
+        const label = labels[t.kind];
         const failure = {
           access_denied:"未获授权，请与机主核对权限",
           timeout:"已超时，请缩小查询范围",
@@ -140,6 +166,14 @@ async function act(action, args) {
     $("footer").textContent = "无法连接本机程序。请关闭此页并重新启动 MendLAN。";
   } finally { busy = false; }
 }
+$("checkup").onclick = () => act("checkup");
+$("download").onclick = () => {
+  const link = document.createElement("a");
+  link.download = "MendLAN-checkup.jsonl";
+  link.href = URL.createObjectURL(new Blob([$("preview").textContent], {type:"application/x-ndjson"}));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
 $("start").onclick = () => act("start", {ip:$("ip").value, minutes:Number($("minutes").value), announce:$("announce").checked});
 $("copy").onclick = async () => {
   try {
