@@ -1,5 +1,6 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
 mod case;
+mod diff;
 pub mod offline;
 mod timeline;
 pub(crate) use case::reason as safe_reason;
@@ -31,6 +32,10 @@ fn invalid() -> io::Error {
         io::ErrorKind::InvalidData,
         "invalid MendLAN diagnostic report",
     )
+}
+
+pub fn diff(before: &Path, after: &Path, format: Format) -> io::Result<()> {
+    diff::run(before, after, format)
 }
 
 pub fn convert(path: &Path, format: Format) -> io::Result<()> {

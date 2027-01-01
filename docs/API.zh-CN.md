@@ -1,4 +1,4 @@
-# MendLAN v1.5.0 命令行与会话 API
+# MendLAN v1.6.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -68,6 +68,7 @@ mendlan diagnose [--hours H] [--format summary|markdown]
 mendlan serve ADDRESS [--announce]
 mendlan connect ADDRESS [--hours H] [--format summary|markdown]
 mendlan report INPUT [--format summary|markdown]
+mendlan diff BEFORE AFTER [--format summary|markdown]
 mendlan inspect TOPIC
 ```
 
@@ -82,10 +83,21 @@ mendlan diagnose --hours 1 | mendlan report - --format markdown
 mendlan report case.json --format summary
 mendlan report case.jsonl > repair.md
 mendlan report case.jsonl --format summary
+mendlan diff before.jsonl after.jsonl --format summary
+mendlan diff before.jsonl after.jsonl > diff.md
 mendlan inspect disk
 ```
 
 每份 JSONL 只处理一个会话，最多 32 条，每行最多 65535 字节，末行也须换行。拒绝重复任务号、混合会话、平台冲突、损坏或敏感记录。旧文件无法核实同平台来源，使用前请确认来自同一设备。结构化结果含 `platform`、`legacy_unverified` 和按文件顺序排列的 `records`。每项给出任务号、类型、所属检查、状态、记录时间、筛选后的 `data` 和重新计算的 `guidance`。未知来源和限制会归并显示。旧文件不会补造未保存的失败任务和时间。保存时间不代表故障时间。
+
+- 从 v1.6 起，`diff` 用于对比两份通过严格校验的离线体检包（`bundle_version: 1`）或 `join --save` 会话 JSONL。`BEFORE` 与 `AFTER` 必须为单文件上限 8 MiB 的本地普通文件（不支持 `-` 与符号链接）；原始未脱敏报告、摘要 JSON、独立 `monitor` JSON 及非法或敏感输入均会被拒绝。默认输出中文 Markdown 报告（`# MendLAN 对比报告`）；`--format summary` 输出结构稳定的对比 JSON（含 `platform`、`legacy_unverified`、`before`/`after` 元数据、`warnings`、`limitations`、`guidance`、`topics`）。
+- 平台与来源校验：两侧均有明确平台且不一致（如 `windows` vs `linux`）时直接拒绝对比；任一侧缺少 `session`（旧版记录）时设置 `legacy_unverified: true`，并在报告中明确提示“无法核实是否来自同一设备”；两侧具有相同非空 `session` 时在 `warnings` 中记录 `"same_session"`；单侧缺少平台时记录 `"platform_unverified"`。
+- 快照选取与缺失边界：除日志外，同一文件内同一 `kind` 出现多条 `completed` 记录时，确定性选取最后一条 `completed` 记录，保留 `before_id`/`after_id` 并注明 `"multiple_snapshots_used_latest"`（若之后仍有失败或取消尝试则记 `"later_attempt_failed"`）。仅单侧存在、失败、取消、截断或带 `issues` 的项在状态、备注与限制中如实体现，绝不将缺失或失败推断为“已恢复”。
+- 严禁跨快照按临时 ID（`disk_id`、`partition_id`、`volume_id`、`battery_id`）或数组下标配对：`disk` 仅当两侧各自唯一存在一个系统卷（唯一 `system: true` 卷，或 Unix `system_volume_bytes` + `free_bytes`）时计算系统卷可用空间差值，否则记录 `"disk_volumes_unpaired"`；`battery` 仅当两侧各自只有唯一一块电池、容量单位一致（`mwh`/`uwh`/`mah`/`uah`）且无 `battery_links_partial` 时计算满充容量、健康占比与循环次数差值，否则记录 `"battery_unpaired"`。
+- 对比前请确认两份记录来自同一设备。只有两次设备采集时间均可用、启动时间顺序合理且第二次启动晚于首次采集超过一秒时，`reboot_likely` 才为 `true`。请结合事件记录确认。版本字段只保留可识别的版本格式。
+- SMART 读数不可用、驱动问题明细不全或诊断事件采集受限时，相应的未知计数和差值为 `null`。完整采集且未发现问题时计数为 `0`。
+- 日志按通道、来源、事件 ID 集合、等级、窗口时长、页码和每页上限分组，分别取最后一条已完成记录。范围不匹配、来源已脱敏为 `other`、翻页或截断时标记 `logs_not_comparable`。
+- `guidance` 分为 `new`、`persisting`、`not_observed_in_after` 和数据不足时的 `not_comparable`（修后采样未再触发不单独证明根因已消除，且会单独标注非 `completed` 的 `before_status`/`after_status`）。`topics` 固定覆盖 10 大主题：`system`（含 `boot_utc` 变化及过滤后的版本字段）、`hardware`、`drivers`、`disk`、`battery`、`performance`（标注 `single_snapshot_only` 单次快照仅供参考）、`crash`、`network`、`diagnose`（按 `(source, id)` 对比 `findings` 与 `latest_utc`）和 `monitor`（对比 7 项指标峰值 `high` 与 `missing` 缺失数、`gap_slot_count`、`events_truncated` 与 `sample_issues`）。
 
 单次远程报告在机主端先执行第一行，再在主控端执行第二行。
 

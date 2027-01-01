@@ -20,7 +20,7 @@ Compare the archive's SHA-256 with the release's `SHA256SUMS` before extracting.
 
 Open the owner console and select English at the top right. Choose **Check this computer offline**. Review the nine results and expand **View exact export contents** before downloading the redacted bundle. No pairing or internet is needed.
 
-For a terminal preview run `./mendlan checkup`. To save the same data you preview, run `./mendlan checkup --export offline.jsonl` on the computer being checked. After the owner reviews and shares the file, use `./mendlan report offline.jsonl > repair.md` on the technician’s computer. Models and timestamps may still identify a device.
+For a terminal preview run `./mendlan checkup`. To save the same data you preview, run `./mendlan checkup --export offline.jsonl` on the computer being checked. After the owner reviews and shares the file, use `./mendlan report offline.jsonl > repair.md` on the technician’s computer, or compare two redacted bundles with `./mendlan diff before.jsonl after.jsonl > diff.md` (add `--format summary` for JSON). Models and timestamps may still identify a device.
 
 ## First session
 
@@ -85,7 +85,7 @@ For an MCP client, keep the session open and use `mendlan mcp SESSION` over stdi
 | One file | `accept` with `upload`, or `offer` with `download` | One explicitly selected file per pairing. |
 | One approved command | `maintain` with `exec` | Both users review the exact command. Output is unredacted. |
 
-For an offline report, run `./mendlan diagnose --format markdown`. To convert an existing raw report, run `./mendlan report case.json`. For a case report, start `join ADDRESS --save case.jsonl`. Enter `checkup`, wait for `checkup_finished`, then try `checkup gpu` for display problems. Other focuses are `crash`, `slow`, `battery`, `disk`, `network` and `app`. Use `cancel checkup` to stop the plan. After `close`, run `./mendlan report case.jsonl > repair.md` or add `--format summary` for JSON. Review before sharing. See the [full command reference](docs/API.md) for filters, limits, approval prompts and output schemas.
+For an offline report, run `./mendlan diagnose --format markdown`. To convert an existing raw report, run `./mendlan report case.json`. For a case report, start `join ADDRESS --save case.jsonl`. Enter `checkup`, wait for `checkup_finished`, then try `checkup gpu` for display problems. Other focuses are `crash`, `slow`, `battery`, `disk`, `network` and `app`. Use `cancel checkup` to stop the plan. After `close`, run `./mendlan report case.jsonl > repair.md` or add `--format summary` for JSON. To compare pre- and post-repair snapshots, run `./mendlan diff before.jsonl after.jsonl > diff.md` (or `--format summary`); `diff` only accepts validated local regular JSONL files (up to 8 MiB each, no `-` or raw reports), rejects cross-platform comparisons, never pairs disks or batteries by temporary IDs or array index, and never treats missing records or `not_observed_in_after` items as proof that a root cause is eliminated. Review before sharing. See the [full command reference](docs/API.md) for filters, limits, approval prompts and output schemas.
 
 ## Privacy and troubleshooting
 
@@ -109,6 +109,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.5.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.6.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).
