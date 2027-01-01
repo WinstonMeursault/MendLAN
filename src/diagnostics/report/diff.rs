@@ -759,7 +759,17 @@ fn compare_topic(
                 push_unique(limitations, "single_snapshot_only");
                 TopicSummary::Performance(compare_performance(&b_rec.data, &a_rec.data))
             }
-            "crash" => TopicSummary::Crash(compare_crash(&b_rec.data, &a_rec.data)?),
+            "crash" => {
+                let summary = compare_crash(&b_rec.data, &a_rec.data)?;
+                if (b_rec.data["bugchecks"].is_array() && summary.bugcheck_count.before.is_none())
+                    || (a_rec.data["bugchecks"].is_array()
+                        && summary.bugcheck_count.after.is_none())
+                {
+                    push_unique(&mut notes, "bugchecks_incomplete");
+                    push_unique(limitations, "bugchecks_incomplete");
+                }
+                TopicSummary::Crash(summary)
+            }
             "network" => TopicSummary::Network(compare_network(&b_rec.data, &a_rec.data)),
             "diagnose" => TopicSummary::Diagnose(compare_diagnose(
                 &b_rec.data,
@@ -1445,25 +1455,27 @@ fn compare_performance(before: &Value, after: &Value) -> PerformanceSummary {
     }
 }
 
+fn bugcheck_count(data: &Value) -> Option<usize> {
+    let count = data["bugchecks"].as_array()?.len();
+    // Older snapshots stop at 16 without a lookahead flag.
+    if count > 16
+        || data["bugchecks_truncated"] == true
+        || (count == 16 && data["bugchecks_truncated"] != false)
+        || collect_issues_set(data, false).iter().any(|i| {
+            matches!(
+                i.as_str(),
+                "bugchecks_limit" | "events_unavailable" | "events_access_denied"
+            )
+        })
+    {
+        return None;
+    }
+    Some(count)
+}
+
 fn compare_crash(before: &Value, after: &Value) -> io::Result<CrashSummary> {
-    let b_bug = before
-        .get("bugchecks")
-        .and_then(Value::as_array)
-        .map(|a| a.len());
-    let a_bug = after
-        .get("bugchecks")
-        .and_then(Value::as_array)
-        .map(|a| a.len());
-    let bug_delta = match (b_bug, a_bug) {
-        (Some(b), Some(a)) => Some(usize_delta(b, a)),
-        _ => None,
-    };
     Ok(CrashSummary {
-        bugcheck_count: OptUsizeDelta {
-            before: b_bug,
-            after: a_bug,
-            delta: bug_delta,
-        },
+        bugcheck_count: opt_usize_delta(bugcheck_count(before), bugcheck_count(after)),
         minidump_count: u64_delta_struct(
             before.get("minidump_count").and_then(Value::as_u64),
             after.get("minidump_count").and_then(Value::as_u64),
@@ -1833,6 +1845,7 @@ fn guidance_keys(rec: &CaseRecord) -> impl Iterator<Item = GuidanceKey> + '_ {
 
 fn insufficient(key: &GuidanceKey, data: &Value) -> bool {
     match key.kind.as_str() {
+        "crash" => data["count"].is_null() && bugcheck_count(data).is_none(),
         "drivers" => !drivers_complete(data),
         "diagnose" => !events_complete(data),
         "disk" if key.observation == crate::diagnostics::advice::LOW_SPACE => {
@@ -1947,6 +1960,7 @@ fn format_utc_range(range: &UtcRange) -> String {
 
 fn limitation_description(code: &str) -> &'static str {
     match code {
+        "bugchecks_incomplete" => "BugCheck 记录可能不完整，无法比较总数",
         "logs_not_comparable" => "部分日志查询范围不同或采集不完整，无法比较",
         "multiple_snapshots_used_latest" => {
             "同一文件内存在多条已完成快照，已按顺序确定性选取最后一条已完成记录"
@@ -2276,8 +2290,8 @@ fn render_markdown(report: &DiffReport) -> String {
                 let _ = writeln!(
                     out,
                     "- BugCheck 记录数：{} -> {} | Minidump 数：{} -> {} | MEMORY.DMP：{} -> {}",
-                    fmt_opt(s.bugcheck_count.before),
-                    fmt_opt(s.bugcheck_count.after),
+                    fmt_count(s.bugcheck_count.before),
+                    fmt_count(s.bugcheck_count.after),
                     fmt_opt(s.minidump_count.before),
                     fmt_opt(s.minidump_count.after),
                     fmt_bool_opt(s.memory_dump_present.before),

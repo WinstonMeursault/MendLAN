@@ -183,13 +183,16 @@ try {
             $end = Get-Date
             $r.hours = 720
             try {
-                $r.bugchecks = @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-WER-SystemErrorReporting';Id=1001;StartTime=$end.AddHours(-720);EndTime=$end} -MaxEvents 16 | ForEach-Object {
+                $events = @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-WER-SystemErrorReporting';Id=1001;StartTime=$end.AddHours(-720);EndTime=$end} -MaxEvents 17)
+                $r.bugchecks_truncated = $events.Count -gt 16
+                if ($r.bugchecks_truncated) { $issues += 'bugchecks_limit' }
+                $r.bugchecks = @($events | Select-Object -First 16 | ForEach-Object {
                     $code = $null
                     if ($_.Properties.Count -and [string]$_.Properties[0].Value -match '^0x([a-fA-F0-9]{1,8})\b') { $code = [Convert]::ToUInt32($Matches[1],16) }
                     @{time_utc=$_.TimeCreated.ToUniversalTime().ToString('o');code=$code}
                 })
             } catch {
-                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $r.bugchecks = @() }
+                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $r.bugchecks = @(); $r.bugchecks_truncated = $false }
                 else { $issues += 'events_unavailable' }
             }
             try {

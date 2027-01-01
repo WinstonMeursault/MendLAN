@@ -1707,3 +1707,30 @@ fn disk_space_evidence_is_independent_of_health() {
         -1
     );
 }
+
+#[test]
+fn bugcheck_cap_requires_known_coverage() {
+    let first = [sample(
+        1,
+        "crash",
+        json!({"bugchecks":[],"minidump_count":0}),
+    )];
+    for flag in [Some(false), Some(true), None] {
+        let row = sample(
+            1,
+            "crash",
+            json!({"bugchecks":vec![json!({"code":278});16],
+            "bugchecks_truncated":flag,"minidump_count":2}),
+        );
+        let (j, md) = compare_samples(&first, &[row]);
+        let c = &j["topics"]["crash"]["summary"];
+        assert_eq!(c["minidump_count"]["delta"], 2);
+        if flag == Some(false) {
+            assert_eq!(c["bugcheck_count"]["delta"], 16);
+        } else {
+            assert!(c["bugcheck_count"]["delta"].is_null());
+            assert!(c["bugcheck_count"]["after"].is_null());
+            assert!(md.contains("BugCheck 记录可能不完整"));
+        }
+    }
+}

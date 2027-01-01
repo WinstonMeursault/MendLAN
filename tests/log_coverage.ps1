@@ -41,3 +41,19 @@ $env:MENDLAN_TO = $stamp.AddMinutes(5).ToUniversalTime().ToString('o')
 $env:MENDLAN_QUERY = '{"channel":"system","level":"error","id":[],"messages":false}'
 $data = & "$PSScriptRoot/../src/diagnostics/logs/windows.ps1" | ConvertFrom-Json
 if ($data.rows.Count -ne 1 -or $data.rows[0].level -ne 2) { throw 'Lost error' }
+
+# Probe one extra BugCheck without exposing the seventeenth event.
+$env:MENDLAN_TOPIC = 'crash'
+function Get-WinEvent($FilterHashtable, $MaxEvents) {
+    if ($MaxEvents -ne 17) { throw 'Expected a lookahead event' }
+    1..$total | ForEach-Object {
+        [pscustomobject]@{TimeCreated=$stamp.AddMinutes(-$_);Properties=@([pscustomobject]@{Value='0x00000116'})}
+    }
+}
+function Test-Path($LiteralPath,$PathType) { $false }
+foreach ($total in 15,16,17) {
+    $data = & "$PSScriptRoot/../src/diagnostics/inspect.ps1" | ConvertFrom-Json
+    if ($data.bugchecks.Count -ne [Math]::Min($total,16)) { throw "Wrong BugCheck count at $total" }
+    if ($data.bugchecks_truncated -ne ($total -gt 16)) { throw "Wrong BugCheck truncation at $total" }
+    if (($data.issues -contains 'bugchecks_limit') -ne ($total -gt 16)) { throw "Wrong BugCheck issue at $total" }
+}

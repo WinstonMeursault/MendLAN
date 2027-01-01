@@ -76,6 +76,7 @@ pub(crate) fn reason(s: &str) -> &str {
         | "battery_links_partial"
         | "events_partial"
         | "events_limit"
+        | "bugchecks_limit"
         | "events_unavailable"
         | "events_access_denied"
         | "drivers_limit"
@@ -230,6 +231,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 json!(ver)
             }
             "truncated"
+            | "bugchecks_truncated"
             | "timeline_truncated"
             | "has_more"
             | "system"
