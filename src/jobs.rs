@@ -289,17 +289,24 @@ mod tests {
                 })
                 .unwrap();
             #[cfg(windows)]
-            let mut command = Command::new("powershell.exe");
-            #[cfg(windows)]
-            command.args([
-                "-NoProfile",
-                "-Command",
-                if slow {
-                    "Write-Output ready; Start-Sleep 30"
-                } else {
-                    "Write-Output hello; [Console]::Error.WriteLine('problem'); exit 7"
-                },
-            ]);
+            let command = if slow {
+                let mut cmd = Command::new("powershell.exe");
+                cmd.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Write-Output ready; Start-Sleep 30",
+                ]);
+                cmd
+            } else {
+                // Exercise the pipes and exit status independently of PowerShell cold starts.
+                // tests/loopback.py covers the native PowerShell path.
+                use std::os::windows::process::CommandExt;
+                let mut cmd = Command::new("cmd.exe");
+                cmd.args(["/d", "/c"])
+                    .raw_arg("echo hello&echo problem 1>&2&exit /b 7");
+                cmd
+            };
             #[cfg(unix)]
             let mut command = Command::new("sh");
             #[cfg(unix)]
@@ -337,7 +344,20 @@ mod tests {
                     break;
                 }
                 [tag @ 1..=2, data @ ..] => streams[usize::from(*tag) - 1].extend_from_slice(data),
-                _ => panic!("unexpected frame"),
+                b"timeout" => panic!(
+                    "stream fixture exceeded 20 s before exit, stdout={} bytes, stderr={} bytes",
+                    streams[0].len(),
+                    streams[1].len()
+                ),
+                [3, a, b, c, d] => panic!(
+                    "expected exit 7, got {}",
+                    i32::from_be_bytes([*a, *b, *c, *d])
+                ),
+                _ => panic!(
+                    "unexpected stream frame tag {:?}, length {}",
+                    frame.first(),
+                    frame.len()
+                ),
             }
         }
         assert_eq!(task.join().unwrap().unwrap(), 7);
