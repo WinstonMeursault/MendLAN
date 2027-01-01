@@ -216,14 +216,14 @@ struct HealthCounts {
 
 #[derive(Serialize)]
 struct HealthCountsPair {
-    before: HealthCounts,
-    after: HealthCounts,
+    before: Option<HealthCounts>,
+    after: Option<HealthCounts>,
 }
 
 #[derive(Serialize)]
 struct DiskSummary {
-    volume_count: UsizeDelta,
-    low_space_volume_count: UsizeDelta,
+    volume_count: OptUsizeDelta,
+    low_space_volume_count: OptUsizeDelta,
     health_counts: HealthCountsPair,
     smart_anomaly_count: OptUsizeDelta,
     system_volume_paired: bool,
@@ -759,7 +759,17 @@ fn compare_topic(
                 push_unique(limitations, "single_snapshot_only");
                 TopicSummary::Performance(compare_performance(&b_rec.data, &a_rec.data))
             }
-            "crash" => TopicSummary::Crash(compare_crash(&b_rec.data, &a_rec.data)?),
+            "crash" => {
+                let summary = compare_crash(&b_rec.data, &a_rec.data)?;
+                if (b_rec.data["bugchecks"].is_array() && summary.bugcheck_count.before.is_none())
+                    || (a_rec.data["bugchecks"].is_array()
+                        && summary.bugcheck_count.after.is_none())
+                {
+                    push_unique(&mut notes, "bugchecks_incomplete");
+                    push_unique(limitations, "bugchecks_incomplete");
+                }
+                TopicSummary::Crash(summary)
+            }
             "network" => TopicSummary::Network(compare_network(&b_rec.data, &a_rec.data)),
             "diagnose" => TopicSummary::Diagnose(compare_diagnose(
                 &b_rec.data,
@@ -767,7 +777,15 @@ fn compare_topic(
                 &mut notes,
                 limitations,
             )?),
-            "monitor" => TopicSummary::Monitor(compare_monitor(b_rec, a_rec)),
+            "monitor" => {
+                let matched = b_rec.data["interval"] == a_rec.data["interval"]
+                    && b_rec.data["duration"] == a_rec.data["duration"];
+                if !matched {
+                    push_unique(&mut notes, "monitor_plan_mismatch");
+                    push_unique(limitations, "monitor_plan_mismatch");
+                }
+                TopicSummary::Monitor(compare_monitor(b_rec, a_rec, matched))
+            }
             _ => unreachable!(),
         })
     } else {
@@ -1073,44 +1091,53 @@ fn is_low_space(bytes: u64, free_bytes: u64) -> bool {
     bytes > 0 && free_bytes.saturating_mul(10) < bytes
 }
 
-fn disk_volume_stats(data: &Value) -> (usize, usize) {
-    if let Some(vols) = data.get("volumes").and_then(Value::as_array) {
-        let low = vols
-            .iter()
-            .filter(|v| {
-                matches!(
-                    (
-                        v.get("bytes").and_then(Value::as_u64),
-                        v.get("free_bytes").and_then(Value::as_u64)
-                    ),
-                    (Some(b), Some(f)) if is_low_space(b, f)
-                )
-            })
-            .count();
-        (vols.len(), low)
-    } else if let (Some(b), Some(f)) = (
-        data.get("system_volume_bytes").and_then(Value::as_u64),
-        data.get("free_bytes").and_then(Value::as_u64),
-    ) {
-        (1, usize::from(is_low_space(b, f)))
-    } else {
-        (0, 0)
-    }
+fn disk_volume_stats(data: &Value) -> (Option<usize>, Option<usize>) {
+    let volumes = match data["volumes"].as_array() {
+        Some(rows) if rows.is_empty() => return (None, None),
+        Some(rows) => rows.as_slice(),
+        None if data["system_volume_bytes"].is_u64() => std::slice::from_ref(data),
+        None => return (None, None),
+    };
+    let low = volumes
+        .iter()
+        .map(|v| {
+            let bytes = v["bytes"]
+                .as_u64()
+                .or_else(|| v["system_volume_bytes"].as_u64())?;
+            let free = v["free_bytes"].as_u64()?;
+            (bytes > 0 && free <= bytes).then(|| usize::from(is_low_space(bytes, free)))
+        })
+        .sum();
+    (Some(volumes.len()), low)
 }
 
-fn disk_health_counts(data: &Value) -> HealthCounts {
+fn disk_health_counts(data: &Value) -> Option<HealthCounts> {
+    let disks = data["disks"].as_array()?;
+    if disks.is_empty()
+        || collect_issues_set(data, false)
+            .iter()
+            .any(|i| i.starts_with("health_"))
+    {
+        return None;
+    }
     let mut counts = HealthCounts::default();
-    if let Some(disks) = data.get("disks").and_then(Value::as_array) {
-        for d in disks {
-            match d.get("health").and_then(Value::as_str) {
-                Some("Healthy") => counts.healthy += 1,
-                Some("Warning") => counts.warning += 1,
-                Some("Unhealthy") => counts.unhealthy += 1,
-                _ => counts.unknown += 1,
-            }
+    for d in disks {
+        match d["health"].as_str() {
+            Some("Healthy") => counts.healthy += 1,
+            Some("Warning") => counts.warning += 1,
+            Some("Unhealthy") => counts.unhealthy += 1,
+            _ => counts.unknown += 1,
         }
     }
-    counts
+    Some(counts)
+}
+
+fn opt_usize_delta(before: Option<usize>, after: Option<usize>) -> OptUsizeDelta {
+    OptUsizeDelta {
+        before,
+        after,
+        delta: before.zip(after).map(|(b, a)| usize_delta(b, a)),
+    }
 }
 
 fn disk_smart_anomaly_count(data: &Value) -> Option<usize> {
@@ -1199,25 +1226,13 @@ fn compare_disk(
     };
 
     DiskSummary {
-        volume_count: UsizeDelta {
-            before: b_vols,
-            after: a_vols,
-            delta: usize_delta(b_vols, a_vols),
-        },
-        low_space_volume_count: UsizeDelta {
-            before: b_low,
-            after: a_low,
-            delta: usize_delta(b_low, a_low),
-        },
+        volume_count: opt_usize_delta(b_vols, a_vols),
+        low_space_volume_count: opt_usize_delta(b_low, a_low),
         health_counts: HealthCountsPair {
             before: disk_health_counts(before),
             after: disk_health_counts(after),
         },
-        smart_anomaly_count: OptUsizeDelta {
-            before: b_smart,
-            after: a_smart,
-            delta: b_smart.zip(a_smart).map(|(b, a)| usize_delta(b, a)),
-        },
+        smart_anomaly_count: opt_usize_delta(b_smart, a_smart),
         system_volume_paired: paired,
         system_volume_bytes_before: b_bytes,
         system_volume_bytes_after: a_bytes,
@@ -1440,25 +1455,27 @@ fn compare_performance(before: &Value, after: &Value) -> PerformanceSummary {
     }
 }
 
+fn bugcheck_count(data: &Value) -> Option<usize> {
+    let count = data["bugchecks"].as_array()?.len();
+    // Older snapshots stop at 16 without a lookahead flag.
+    if count > 16
+        || data["bugchecks_truncated"] == true
+        || (count == 16 && data["bugchecks_truncated"] != false)
+        || collect_issues_set(data, false).iter().any(|i| {
+            matches!(
+                i.as_str(),
+                "bugchecks_limit" | "events_unavailable" | "events_access_denied"
+            )
+        })
+    {
+        return None;
+    }
+    Some(count)
+}
+
 fn compare_crash(before: &Value, after: &Value) -> io::Result<CrashSummary> {
-    let b_bug = before
-        .get("bugchecks")
-        .and_then(Value::as_array)
-        .map(|a| a.len());
-    let a_bug = after
-        .get("bugchecks")
-        .and_then(Value::as_array)
-        .map(|a| a.len());
-    let bug_delta = match (b_bug, a_bug) {
-        (Some(b), Some(a)) => Some(usize_delta(b, a)),
-        _ => None,
-    };
     Ok(CrashSummary {
-        bugcheck_count: OptUsizeDelta {
-            before: b_bug,
-            after: a_bug,
-            delta: bug_delta,
-        },
+        bugcheck_count: opt_usize_delta(bugcheck_count(before), bugcheck_count(after)),
         minidump_count: u64_delta_struct(
             before.get("minidump_count").and_then(Value::as_u64),
             after.get("minidump_count").and_then(Value::as_u64),
@@ -1563,11 +1580,54 @@ fn is_diagnose_truncated(data: &Value) -> bool {
 }
 
 fn events_complete(data: &Value) -> bool {
+    let issues = collect_issues_set(data, true);
+    // Older collectors also set coverage.truncated when only the driver list was capped.
     data["truncated"] != true
-        && data["coverage"]["truncated"] != true
-        && collect_issues_set(data, true)
-            .iter()
-            .all(|i| i == "drivers_limit")
+        && (data["coverage"]["truncated"] != true || issues.contains("drivers_limit"))
+        && issues.iter().all(|i| {
+            matches!(
+                i.as_str(),
+                "drivers_limit"
+                    | "drivers_unavailable"
+                    | "gpu_unavailable"
+                    | "system_unavailable"
+                    | "message_unavailable"
+                    | "timeline_limit"
+            )
+        })
+}
+
+fn diagnosis_scope(data: &Value) -> Option<(&str, time::Duration)> {
+    let c = &data["coverage"];
+    let source = c["source"].as_str()?;
+    if !matches!(source, "system" | "kernel") {
+        return None;
+    }
+    let read = |v: &Value| case::timestamp(v.as_str()?).ok();
+    let (start, end) = if c.get("from").is_some() || c.get("to").is_some() {
+        (read(&c["from"])?, read(&c["to"])?)
+    } else {
+        (read(&data["start_utc"])?, read(&data["end_utc"])?)
+    };
+    (end > start).then_some((source, end - start))
+}
+
+fn same_diagnosis_scope(before: &Value, after: &Value) -> bool {
+    diagnosis_scope(before).is_some_and(|scope| Some(scope) == diagnosis_scope(after))
+}
+
+fn driver_total(data: &Value) -> Option<u64> {
+    if collect_issues_set(data, true).iter().any(|i| {
+        matches!(
+            i.as_str(),
+            "drivers_limit" | "drivers_unavailable" | "collection_timed_out"
+        )
+    }) {
+        return None;
+    }
+    data["driver_count"]
+        .as_u64()
+        .or_else(|| data["coverage"]["driver_count"].as_u64())
 }
 
 fn compare_diagnose(
@@ -1576,6 +1636,11 @@ fn compare_diagnose(
     notes: &mut Vec<&'static str>,
     limitations: &mut Vec<&'static str>,
 ) -> io::Result<DiagnoseSummary> {
+    let comparable = same_diagnosis_scope(before, after);
+    if !comparable {
+        push_unique(notes, "diagnose_scope_mismatch");
+        push_unique(limitations, "diagnose_scope_mismatch");
+    }
     let b_map = aggregate_diagnose_findings(before)?;
     let a_map = aggregate_diagnose_findings(after)?;
     let mut keys = BTreeSet::new();
@@ -1599,7 +1664,7 @@ fn compare_diagnose(
             id,
             before_count: b_ok.then_some(bc),
             after_count: a_ok.then_some(ac),
-            delta: i64_delta(b_ok.then_some(bc), a_ok.then_some(ac)),
+            delta: i64_delta((b_ok && comparable).then_some(bc), a_ok.then_some(ac)),
             before_latest_utc: bt.map(|(_, s)| s),
             after_latest_utc: at.map(|(_, s)| s),
         });
@@ -1612,29 +1677,21 @@ fn compare_diagnose(
         push_unique(limitations, "diagnose_truncated");
     }
 
+    let events = |d: &Value| {
+        d["event_count"]
+            .as_u64()
+            .or_else(|| d["coverage"]["count"].as_u64())
+    };
+    let mut event_count = u64_delta_struct(
+        events(before).filter(|_| b_ok),
+        events(after).filter(|_| a_ok),
+    );
+    if !comparable {
+        event_count.delta = None;
+    }
     Ok(DiagnoseSummary {
-        event_count: u64_delta_struct(
-            before
-                .get("event_count")
-                .and_then(Value::as_u64)
-                .or_else(|| before.get("coverage")?.get("count")?.as_u64())
-                .filter(|_| b_ok),
-            after
-                .get("event_count")
-                .and_then(Value::as_u64)
-                .or_else(|| after.get("coverage")?.get("count")?.as_u64())
-                .filter(|_| a_ok),
-        ),
-        driver_count: u64_delta_struct(
-            before
-                .get("driver_count")
-                .and_then(Value::as_u64)
-                .or_else(|| before.get("coverage")?.get("driver_count")?.as_u64()),
-            after
-                .get("driver_count")
-                .and_then(Value::as_u64)
-                .or_else(|| after.get("coverage")?.get("driver_count")?.as_u64()),
-        ),
+        event_count,
+        driver_count: u64_delta_struct(driver_total(before), driver_total(after)),
         truncated: TruncatedPair {
             before: b_trunc,
             after: a_trunc,
@@ -1664,7 +1721,7 @@ fn collect_monitor_sample_issues(data: &Value) -> BTreeSet<String> {
     set
 }
 
-fn compare_monitor(before: &CaseRecord, after: &CaseRecord) -> MonitorSummary {
+fn compare_monitor(before: &CaseRecord, after: &CaseRecord, matched: bool) -> MonitorSummary {
     let b_samples = before
         .data
         .get("samples")
@@ -1723,10 +1780,10 @@ fn compare_monitor(before: &CaseRecord, after: &CaseRecord) -> MonitorSummary {
             MonitorMetricDiff {
                 before_high: b_high,
                 after_high: a_high,
-                delta_high: f64_delta_val(b_high, a_high),
+                delta_high: f64_delta_val(b_high.filter(|_| matched), a_high),
                 before_missing: b_missing,
                 after_missing: a_missing,
-                delta_missing: i64_delta(b_missing, a_missing),
+                delta_missing: i64_delta(b_missing.filter(|_| matched), a_missing),
             },
         );
     }
@@ -1786,11 +1843,18 @@ fn guidance_keys(rec: &CaseRecord) -> impl Iterator<Item = GuidanceKey> + '_ {
     })
 }
 
-fn insufficient(kind: &str, data: &Value) -> bool {
-    match kind {
+fn insufficient(key: &GuidanceKey, data: &Value) -> bool {
+    match key.kind.as_str() {
+        "crash" => data["count"].is_null() && bugcheck_count(data).is_none(),
         "drivers" => !drivers_complete(data),
         "diagnose" => !events_complete(data),
-        "disk" => disk_smart_anomaly_count(data).is_none(),
+        "disk" if key.observation == crate::diagnostics::advice::LOW_SPACE => {
+            disk_volume_stats(data).1.is_none()
+        }
+        "disk" => {
+            disk_smart_anomaly_count(data).is_none()
+                || disk_health_counts(data).is_none_or(|c| c.unknown > 0)
+        }
         _ => false,
     }
 }
@@ -1826,17 +1890,34 @@ fn build_guidance_diff(
         };
         let left = keys(b);
         let right = keys(a);
-        persisting.extend(left.intersection(&right).cloned());
-        let limited = |r: &CaseRecord| r.event == "completed" && insufficient(&r.kind, &r.data);
-        if b.is_some_and(limited) {
-            unknown.extend(right.difference(&left).cloned());
-        } else {
-            new.extend(right.difference(&left).cloned());
+        if let (Some(b), Some(a)) = (b, a)
+            && b.kind == "diagnose"
+            && b.event == "completed"
+            && a.event == "completed"
+            && !same_diagnosis_scope(&b.data, &a.data)
+        {
+            unknown.extend(left.union(&right).cloned());
+            return;
         }
-        if a.is_some_and(limited) {
-            unknown.extend(left.difference(&right).cloned());
-        } else {
-            absent.extend(left.difference(&right).cloned());
+        persisting.extend(left.intersection(&right).cloned());
+        let limited = |r: Option<&CaseRecord>, key: &GuidanceKey| {
+            r.is_some_and(|r| r.event == "completed" && insufficient(key, &r.data))
+        };
+        for key in right.difference(&left) {
+            if limited(b, key) {
+                &mut unknown
+            } else {
+                &mut new
+            }
+            .insert(key.clone());
+        }
+        for key in left.difference(&right) {
+            if limited(a, key) {
+                &mut unknown
+            } else {
+                &mut absent
+            }
+            .insert(key.clone());
         }
     };
     for kind in DIFF_TOPICS {
@@ -1879,6 +1960,7 @@ fn format_utc_range(range: &UtcRange) -> String {
 
 fn limitation_description(code: &str) -> &'static str {
     match code {
+        "bugchecks_incomplete" => "BugCheck 记录可能不完整，无法比较总数",
         "logs_not_comparable" => "部分日志查询范围不同或采集不完整，无法比较",
         "multiple_snapshots_used_latest" => {
             "同一文件内存在多条已完成快照，已按顺序确定性选取最后一条已完成记录"
@@ -1889,7 +1971,9 @@ fn limitation_description(code: &str) -> &'static str {
         "disk_volumes_unpaired" => "磁盘系统卷未能唯一配对，未计算系统卷可用空间差值",
         "battery_unpaired" => "电池未能按单块同单位唯一配对，未计算容量与健康差值",
         "single_snapshot_only" => "性能计数器为单次瞬时采样，仅供参考",
-        "diagnose_truncated" => "诊断事件或时间线存在截断，未反映全量历史",
+        "diagnose_truncated" => "诊断采集或时间线存在截断，请核对受限项目",
+        "diagnose_scope_mismatch" => "诊断时间范围不等长、来源不同或信息不全，无法比较事件计数",
+        "monitor_plan_mismatch" => "采样间隔或时长不同，无法比较峰值和缺失次数",
         _ => "存在采集或对比限制",
     }
 }
@@ -2124,26 +2208,20 @@ fn render_markdown(report: &DiffReport) -> String {
                 let _ = writeln!(
                     out,
                     "- 卷总数：{} -> {}（差值 {}） | 低空间卷（<10%）：{} -> {}（差值 {}） | SMART 异常：{} -> {}",
-                    s.volume_count.before,
-                    s.volume_count.after,
-                    fmt_signed(s.volume_count.delta),
-                    s.low_space_volume_count.before,
-                    s.low_space_volume_count.after,
-                    fmt_signed(s.low_space_volume_count.delta),
+                    fmt_count(s.volume_count.before),
+                    fmt_count(s.volume_count.after),
+                    fmt_signed_opt(s.volume_count.delta),
+                    fmt_count(s.low_space_volume_count.before),
+                    fmt_count(s.low_space_volume_count.after),
+                    fmt_signed_opt(s.low_space_volume_count.delta),
                     fmt_count(s.smart_anomaly_count.before),
                     fmt_count(s.smart_anomaly_count.after)
                 );
                 let _ = writeln!(
                     out,
-                    "- 健康计数（H/W/U/Unk）：{}/{}/{}/{} -> {}/{}/{}/{}",
-                    s.health_counts.before.healthy,
-                    s.health_counts.before.warning,
-                    s.health_counts.before.unhealthy,
-                    s.health_counts.before.unknown,
-                    s.health_counts.after.healthy,
-                    s.health_counts.after.warning,
-                    s.health_counts.after.unhealthy,
-                    s.health_counts.after.unknown,
+                    "- 健康计数（H/W/U/Unk）：{} -> {}",
+                    fmt_health(s.health_counts.before.as_ref()),
+                    fmt_health(s.health_counts.after.as_ref()),
                 );
                 if s.system_volume_paired {
                     let _ = writeln!(
@@ -2212,8 +2290,8 @@ fn render_markdown(report: &DiffReport) -> String {
                 let _ = writeln!(
                     out,
                     "- BugCheck 记录数：{} -> {} | Minidump 数：{} -> {} | MEMORY.DMP：{} -> {}",
-                    fmt_opt(s.bugcheck_count.before),
-                    fmt_opt(s.bugcheck_count.after),
+                    fmt_count(s.bugcheck_count.before),
+                    fmt_count(s.bugcheck_count.after),
                     fmt_opt(s.minidump_count.before),
                     fmt_opt(s.minidump_count.after),
                     fmt_bool_opt(s.memory_dump_present.before),
@@ -2247,8 +2325,8 @@ fn render_markdown(report: &DiffReport) -> String {
                 let _ = writeln!(
                     out,
                     "- 事件数：{} -> {}（差值 {}） | 驱动数：{} -> {} | 截断：{} -> {}",
-                    fmt_opt(s.event_count.before),
-                    fmt_opt(s.event_count.after),
+                    fmt_count(s.event_count.before),
+                    fmt_count(s.event_count.after),
                     fmt_signed_opt(s.event_count.delta),
                     fmt_opt(s.driver_count.before),
                     fmt_opt(s.driver_count.after),
@@ -2337,6 +2415,13 @@ fn fmt_f64_opt(v: Option<f64>) -> String {
     match v {
         Some(x) => format!("{x:.2}"),
         None => "无".to_string(),
+    }
+}
+
+fn fmt_health(counts: Option<&HealthCounts>) -> String {
+    match counts {
+        Some(c) => format!("{}/{}/{}/{}", c.healthy, c.warning, c.unhealthy, c.unknown),
+        None => "数据不足".into(),
     }
 }
 
@@ -2477,6 +2562,31 @@ mod tests {
             "gpu_provider": "none",
             "samples": samples,
         })
+    }
+
+    #[test]
+    fn different_monitor_plans_keep_peaks_without_deltas() {
+        let series = |values: &[Option<f64>]| {
+            parse_lines(&[make_record_line(
+                1,
+                "monitor",
+                Some("completed"),
+                Some(SESS_A),
+                Some("2026-12-30T10:00:00Z"),
+                make_sample_series("windows", "2026-12-30T10:00:00Z", values, None),
+                None,
+            )])
+        };
+        let report =
+            build_diff(&series(&[Some(30.0), Some(20.0)]), &series(&[Some(40.0)])).unwrap();
+        assert!(report.limitations.contains(&"monitor_plan_mismatch"));
+        let Some(TopicSummary::Monitor(m)) = &report.topics.monitor.summary else {
+            panic!()
+        };
+        assert_eq!(m.metrics["cpu_percent"].after_high, Some(40.0));
+        assert_eq!(m.metrics["cpu_percent"].delta_high, None);
+        assert_eq!(m.metrics["cpu_percent"].delta_missing, None);
+        assert!(render_markdown(&report).contains("采样间隔或时长不同"));
     }
 
     #[test]
@@ -2701,8 +2811,8 @@ mod tests {
         };
         assert!(d.system_volume_paired);
         assert_eq!(d.system_volume_free_bytes_delta, Some(350));
-        assert_eq!(d.low_space_volume_count.before, 1);
-        assert_eq!(d.low_space_volume_count.after, 0);
+        assert_eq!(d.low_space_volume_count.before, Some(1));
+        assert_eq!(d.low_space_volume_count.after, Some(0));
         assert_eq!(d.smart_anomaly_count.before, Some(1));
         assert_eq!(d.smart_anomaly_count.after, Some(0));
 

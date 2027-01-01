@@ -1,4 +1,4 @@
-# MendLAN v1.6.0 命令行与会话 API
+# MendLAN v1.6.1 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -96,6 +96,9 @@ mendlan inspect disk
 - 严禁跨快照按临时 ID（`disk_id`、`partition_id`、`volume_id`、`battery_id`）或数组下标配对：`disk` 仅当两侧各自唯一存在一个系统卷（唯一 `system: true` 卷，或 Unix `system_volume_bytes` + `free_bytes`）时计算系统卷可用空间差值，否则记录 `"disk_volumes_unpaired"`；`battery` 仅当两侧各自只有唯一一块电池、容量单位一致（`mwh`/`uwh`/`mah`/`uah`）且无 `battery_links_partial` 时计算满充容量、健康占比与循环次数差值，否则记录 `"battery_unpaired"`。
 - 对比前请确认两份记录来自同一设备。只有两次设备采集时间均可用、启动时间顺序合理且第二次启动晚于首次采集超过一秒时，`reboot_likely` 才为 `true`。请结合事件记录确认。版本字段只保留可识别的版本格式。
 - SMART 读数不可用、驱动问题明细不全或诊断事件采集受限时，相应的未知计数和差值为 `null`。完整采集且未发现问题时计数为 `0`。
+- 从 v1.6.1 起，读取磁盘健康分组或卷数前应检查是否为 `null`。卷剩余空间缺测时不统计低空间卷数。健康信息不可用不影响已知的卷空间读数。
+- `diagnose_scope_mismatch` 表示诊断来源或时间窗口长度不同，或无法核实。保留已知事件数与各类事件计数，差值为 `null`，相关建议归入 `not_comparable`。仅驱动列表受限、显卡信息缺失或时间线截断不影响事件总数。
+- `monitor_plan_mismatch` 表示采样间隔或时长不同。保留峰值和缺失次数，不计算这两项的差值。建议采用相同的采样设置并复现相同负载。
 - 日志按通道、来源、事件 ID 集合、等级、窗口时长、页码和每页上限分组，分别取最后一条已完成记录。范围不匹配、来源已脱敏为 `other`、翻页或截断时标记 `logs_not_comparable`。
 - `guidance` 分为 `new`、`persisting`、`not_observed_in_after` 和数据不足时的 `not_comparable`（修后采样未再触发不单独证明根因已消除，且会单独标注非 `completed` 的 `before_status`/`after_status`）。`topics` 固定覆盖 10 大主题：`system`（含 `boot_utc` 变化及过滤后的版本字段）、`hardware`、`drivers`、`disk`、`battery`、`performance`（标注 `single_snapshot_only` 单次快照仅供参考）、`crash`、`network`、`diagnose`（按 `(source, id)` 对比 `findings` 与 `latest_utc`）和 `monitor`（对比 7 项指标峰值 `high` 与 `missing` 缺失数、`gap_slot_count`、`events_truncated` 与 `sample_issues`）。
 
@@ -114,7 +117,7 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `disk` | 容量与可用空间。Windows 设备关联见下文。Mac 查询系统卷 SMART，Linux 不查询 SMART。 |
 | `battery` | 可用的电量、循环次数、设计及满充容量。仅比较同一电池且单位一致的数据。 |
 | `performance` | CPU、内存和磁盘快照。Mac 磁盘采样使用首盘。 |
-| `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
+| `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。存在第 17 条时设置 `bugchecks_truncated` 并记录 `bugchecks_limit`。已截断或旧记录恰有 16 条且无标志时，`diff` 标记 `bugchecks_incomplete`，总数和差值为 `null`。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
 | `network` | 统计接口、私有与链路本地 IPv4 地址数量。检查默认网关和 DNS 配置，不返回地址，不发起外部探测。Unix 网关检查仅覆盖 IPv4。 |
 
 Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。

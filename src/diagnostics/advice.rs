@@ -1,6 +1,8 @@
 //! Recompute guidance from bounded observations. Never trust prose in an imported file.
 use serde_json::{Value, json};
 
+pub(super) const LOW_SPACE: &str = "至少一个卷剩余空间不足 10%";
+
 fn entries(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
@@ -92,7 +94,7 @@ pub(crate) fn assess(kind: &str, r: &Value) -> Vec<Value> {
             }
             if low_space(r) || entries(&r["volumes"]).any(low_space) {
                 add(
-                    "至少一个卷剩余空间不足 10%",
+                    LOW_SPACE,
                     "空间压力可能影响更新和临时文件",
                     "核对受影响的卷及可用字节数，清理前确认数据归属。",
                 );

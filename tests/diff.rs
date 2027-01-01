@@ -180,7 +180,7 @@ fn default_bundle_results(platform: &str) -> BTreeMap<&'static str, Value> {
             "platform": platform,
             "event_count": 10,
             "driver_count": 120,
-            "coverage": {"source": "system", "count": 10, "driver_count": 120, "truncated": false, "issues": []},
+            "coverage": {"source": "system", "from":"2026-12-29T10:00:00Z", "to":"2026-12-30T10:00:00Z", "count": 10, "driver_count": 120, "truncated": false, "issues": []},
             "findings": [],
             "timeline_truncated": false,
             "issues": []
@@ -1464,13 +1464,17 @@ fn regression_missing_partial_and_zero_readings() {
         sample(
             3,
             "diagnose",
-            json!({"event_count":7,"findings":[{"source":"Display","id":4101,"count":7}]}),
+            json!({"coverage":{"source":"system","from":"2026-12-29T10:00:00Z","to":"2026-12-30T10:00:00Z"},"event_count":7,"findings":[{"source":"Display","id":4101,"count":7}]}),
         ),
     ];
     let mut after = [
         sample(1, "disk", json!({"smart_predict_failure":[false]})),
         sample(2, "drivers", json!({"problem_count":0,"problems":[]})),
-        sample(3, "diagnose", json!({"event_count":0,"findings":[]})),
+        sample(
+            3,
+            "diagnose",
+            json!({"coverage":{"source":"system","from":"2026-12-29T10:00:00Z","to":"2026-12-30T10:00:00Z"},"event_count":0,"findings":[]}),
+        ),
     ];
     let (j, _) = compare_samples(&before, &after);
     let t = &j["topics"];
@@ -1610,6 +1614,123 @@ fn regression_version_privacy() {
             for safe in ["F.12", "10.0.26100", "24D81"] {
                 assert!(text.contains(safe));
             }
+        }
+    }
+}
+
+#[test]
+fn compare_diagnosis_only_for_equivalent_windows_and_sources() {
+    let first = sample(
+        1,
+        "diagnose",
+        json!({
+            "coverage":{"from":"2026-01-01T00:00:00Z","to":"2026-01-04T00:00:00Z","source":"system"},
+            "event_count":6,"findings":[{"source":"Display","id":4101,"count":6}]
+        }),
+    );
+    let mut last = sample(
+        1,
+        "diagnose",
+        json!({
+            "coverage":{"from":"2026-01-04T00:00:00Z","to":"2026-01-05T00:00:00Z","source":"system"},
+            "coverage":{"source":"system","from":"2026-12-29T10:00:00Z","to":"2026-12-30T10:00:00Z"},"event_count":0,"findings":[]
+        }),
+    );
+    for coverage in [
+        last["result"]["coverage"].clone(),
+        json!({}),
+        json!({"source":"kernel","from":"2026-01-04T00:00:00Z","to":"2026-01-07T00:00:00Z"}),
+    ] {
+        last["result"]["coverage"] = coverage;
+        let (j, md) = compare_samples(std::slice::from_ref(&first), std::slice::from_ref(&last));
+        let d = &j["topics"]["diagnose"]["summary"];
+        assert_eq!(d["event_count"]["before"], 6);
+        assert_eq!(d["event_count"]["after"], 0);
+        assert_eq!(d["event_count"]["delta"], Value::Null);
+        assert_eq!(d["finding_changes"][0]["delta"], Value::Null);
+        assert_eq!(j["guidance"]["not_comparable"][0]["kind"], "diagnose");
+        assert!(md.contains("诊断时间范围"));
+    }
+    last["result"]["coverage"]["source"] = json!("system");
+    last["result"]["issues"] = json!([
+        "显卡信息不可用",
+        "驱动仅取前 512 项",
+        "时间线仅展示最近 64 条已识别事件"
+    ]);
+    last["result"]["coverage"]["issues"] = json!(["drivers_limit"]);
+    last["result"]["coverage"]["truncated"] = json!(true);
+    last["result"]["timeline_truncated"] = json!(true);
+    last["result"]["driver_count"] = json!(512);
+    let (j, _) = compare_samples(&[first], &[last]);
+    let d = &j["topics"]["diagnose"]["summary"];
+    assert_eq!(d["event_count"]["delta"], -6);
+    assert_eq!(d["finding_changes"][0]["delta"], -6);
+    assert!(d["driver_count"]["after"].is_null());
+}
+
+#[test]
+fn disk_missing_fields_do_not_imply_recovery() {
+    let before = [sample(
+        1,
+        "disk",
+        json!({"volumes":[{"bytes":100,"free_bytes":5}],"disks":[{"health":"Warning"}],"smart_predict_failure":[false]}),
+    )];
+    for data in [
+        json!({"issues":["health_unavailable"],"smart_predict_failure":[false]}),
+        json!({"disks":[],"volumes":[{"bytes":100}],"smart_predict_failure":[false]}),
+    ] {
+        let (j, md) = compare_samples(&before, &[sample(1, "disk", data)]);
+        let d = &j["topics"]["disk"]["summary"];
+        assert_eq!(d["health_counts"]["before"]["warning"], 1);
+        assert!(d["health_counts"]["after"]["warning"].is_null());
+        assert!(d["low_space_volume_count"]["after"].is_null());
+        assert!(d["low_space_volume_count"]["delta"].is_null());
+        assert_eq!(d["smart_anomaly_count"]["after"], 0);
+        assert_eq!(j["guidance"]["not_observed_in_after"], json!([]));
+        assert!(md.contains("健康计数（H/W/U/Unk）：0/1/0/0 -> 数据不足"));
+    }
+}
+
+#[test]
+fn disk_space_evidence_is_independent_of_health() {
+    let disk = |free| {
+        sample(
+            1,
+            "disk",
+            json!({"issues":["health_unavailable","smart_unavailable"],"volumes":[{"bytes":100,"free_bytes":free}]}),
+        )
+    };
+    let (j, _) = compare_samples(&[disk(5)], &[disk(50)]);
+    assert_eq!(j["guidance"]["not_observed_in_after"][0]["kind"], "disk");
+    assert_eq!(
+        j["topics"]["disk"]["summary"]["low_space_volume_count"]["delta"],
+        -1
+    );
+}
+
+#[test]
+fn bugcheck_cap_requires_known_coverage() {
+    let first = [sample(
+        1,
+        "crash",
+        json!({"bugchecks":[],"minidump_count":0}),
+    )];
+    for flag in [Some(false), Some(true), None] {
+        let row = sample(
+            1,
+            "crash",
+            json!({"bugchecks":vec![json!({"code":278});16],
+            "bugchecks_truncated":flag,"minidump_count":2}),
+        );
+        let (j, md) = compare_samples(&first, &[row]);
+        let c = &j["topics"]["crash"]["summary"];
+        assert_eq!(c["minidump_count"]["delta"], 2);
+        if flag == Some(false) {
+            assert_eq!(c["bugcheck_count"]["delta"], 16);
+        } else {
+            assert!(c["bugcheck_count"]["delta"].is_null());
+            assert!(c["bugcheck_count"]["after"].is_null());
+            assert!(md.contains("BugCheck 记录可能不完整"));
         }
     }
 }
