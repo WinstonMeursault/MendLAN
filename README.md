@@ -69,10 +69,13 @@ Start `mendlan session ADDRESS` on the technician's computer and confirm the pai
 mendlan ctl SESSION inspect hardware
 mendlan ctl SESSION status
 mendlan ctl SESSION task 1
-mendlan ctl SESSION close
+mendlan ctl SESSION diagnose --hours 48
+mendlan ctl SESSION status
 ```
 
-For an MCP client, keep the session open and use `mendlan mcp SESSION` over stdio. Agree on the AI provider and cloud sharing separately. The owner can then allow AI access in the browser or type `ALLOW AI` in the host console. Use `denyai` to revoke. The nine [diagnostic tools](docs/API.md#mcp) cannot execute commands, transfer files or request log text.
+After tasks 1 and 2 finish, run `mendlan ctl SESSION report 1,2` and then `mendlan ctl SESSION close`. Use actual task IDs. For offline review, start with `mendlan session ADDRESS --save visit.jsonl` after agreeing to retain the results.
+
+For an MCP client, keep the session open and use `mendlan mcp SESSION` over stdio. Agree on the AI provider and cloud sharing separately. The owner can then allow AI access in the browser or type `ALLOW AI` in the host console. Use `denyai` to revoke. The 13 [diagnostic tools](docs/API.md#mcp) cannot execute commands, transfer files or request log text.
 
 ## Choose the right data path
 
@@ -109,6 +112,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.6.1` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.7.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).
