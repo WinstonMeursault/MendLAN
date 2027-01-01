@@ -5,50 +5,62 @@
 <title>MendLAN 现场协助</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
-<header><b><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#12634f"/><path d="M7 22V10l9 9 9-9v12" stroke="white" stroke-width="3" stroke-linejoin="round" fill="none"/><circle cx="16" cy="9" r="2.5" fill="#adf3bd"/></svg>MendLAN</b><span id="badge">正在连接</span></header>
+<header><b><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#12634f"/><path d="M7 22V10l9 9 9-9v12" stroke="white" stroke-width="3" stroke-linejoin="round" fill="none"/><circle cx="16" cy="9" r="2.5" fill="#adf3bd"/></svg>MendLAN</b><div class="tools">
+<span id="badge" role="status">正在连接</span>
+<select id="language" aria-label="语言 / Language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></div></header>
 <main hidden>
 <section>
-<small>本机控制台　/　现场协助</small>
-<h1 id="title"></h1>
+<small><span data-en="Local console">本机控制台</span></small>
+<h1 id="title" tabindex="-1"></h1>
 <p id="tip"></p>
 <div id="idle">
-<label for="ip">本机网络</label><select id="ip"></select>
-<label for="minutes">配对后的协助时长</label>
-<select id="minutes"><option value="15">15 分钟</option><option value="30" selected>30 分钟</option><option value="60">1 小时</option><option value="120">2 小时</option></select>
-<label class="check"><input type="checkbox" id="announce">允许同一网络内的维修端发现这台电脑</label>
-<button id="start" class="primary wide">开始等待连接　→</button>
+<label for="ip"><span data-en="Local network">本机网络</span></label><select id="ip"></select>
+<label for="minutes"><span data-en="Session duration after pairing">配对后的协助时长</span></label>
+<select id="minutes"><option value="15" data-en="15 minutes">15 分钟</option><option value="30" selected data-en="30 minutes">30 分钟</option><option value="60" data-en="1 hour">1 小时</option><option value="120" data-en="2 hours">2 小时</option></select>
+<label class="check"><input type="checkbox" id="announce"><span data-en="Allow discovery by technicians on this network">允许同一网络内的维修端发现这台电脑</span></label>
+<button id="start" class="primary wide"><span data-en="Start listening  →">开始等待连接　→</span></button>
+<button class="wide" id="checkup"><span data-en="Check this computer offline">仅做本机体检</span></button>
+</div>
+<div id="offline" hidden>
+<progress id="meter" aria-label="体检进度"></progress>
+<div id="results" hidden>
+<div id="checks"></div>
+<details><summary><span data-en="View exact export contents">查看完整导出内容</span></summary><pre id="preview" tabindex="0"></pre></details>
+<button id="download" class="primary wide"><span data-en="Download redacted bundle">下载脱敏包</span></button>
+</div>
 </div>
 <div id="waiting" hidden>
 <pre id="address"></pre>
-<button id="copy">复制连接命令</button>
+<button id="copy" data-en="Copy join command">复制连接命令</button>
 <p id="hint"></p>
 </div>
 <div id="pairing" hidden>
 <pre id="code"></pre>
-<p>确认后，对方可反复获取最近 1–720 小时的脱敏诊断摘要，包括硬件和驱动、设备异常、磁盘、电池、性能、网卡地址数量、默认网关与 DNS 是否已配置、事件时间和崩溃文件概况。另允许按时间段查询系统和应用事件的时间、来源、级别与编号，每次最长 30 天。正文摘录需逐页批准，不传转储文件。请在 60 秒内决定。</p>
-<button class="primary" id="pair">五组一致，允许诊断</button>
+<p><span data-en="Approval allows repeated filtered summaries for the last 1–720 hours. These include hardware, drivers, device problems, storage, battery, performance, address counts, gateway and DNS configuration flags, event times and crash file metadata. System and application queries can include times, sources, levels and event IDs for up to 30 days per query. Text excerpts require approval for each page. No dump files are sent. Decide within 60 seconds.">确认后，对方可反复获取最近 1–720 小时的脱敏诊断摘要，包括硬件和驱动、设备异常、磁盘、电池、性能、网卡地址数量、默认网关与 DNS 是否已配置、事件时间和崩溃文件概况。另允许按时间段查询系统和应用事件的时间、来源、级别与编号，每次最长 30 天。正文摘录需逐页批准，不传转储文件。请在 60 秒内决定。</span></p>
+<button class="primary" id="pair"><span data-en="All five groups match, allow diagnosis">五组一致，允许诊断</span></button>
 </div>
 <div id="active" hidden>
+<div id="live" role="status"></div>
 <div id="controls"><button id="pause">暂停协助</button><button id="review">开启逐条审批</button></div>
 <div id="logRequest" hidden>
-<strong>是否分享这一页日志正文？</strong>
-<p>正文可能含姓名、路径和其他私人信息。请核对 UTC 时间和筛选条件，仅在同意后分享。60 秒内未确认将拒绝。</p>
+<strong><span data-en="Share this page of log text?">是否分享这一页日志正文？</span></strong>
+<p><span data-en="Excerpts can contain names, paths and other personal data. Check the UTC window and filters. The request expires in 60 seconds.">正文可能含姓名、路径和其他私人信息。请核对 UTC 时间和筛选条件，仅在同意后分享。60 秒内未确认将拒绝。</span></p>
 <pre id="logScope"></pre>
-<button id="logReject" class="danger">拒绝分享</button>
-<button id="logShare">仅分享这一页</button>
+<button id="logReject" class="danger"><span data-en="Decline sharing">拒绝分享</span></button>
+<button id="logShare"><span data-en="Share this page only">仅分享这一页</span></button>
 </div>
 <div id="proposal" hidden>
 <strong id="shell"></strong>
 <pre id="line"></pre>
 <p id="warning"></p>
-<div id="decision"><input id="phrase" autocomplete="off" aria-label="审批确认词" spellcheck="false"><button id="approve">批准本条</button></div>
-<button id="deny">拒绝本条</button>
+<div id="decision"><input id="phrase" autocomplete="off" aria-label="审批确认词" spellcheck="false"><button id="approve"><span data-en="Approve this command">批准本条</span></button></div>
+<button id="deny"><span data-en="Decline this command">拒绝本条</span></button>
 </div>
 
 </div>
 
 <button class="danger" id="stop" hidden>结束协助</button>
-<div id="history" hidden><h3>任务记录</h3><div id="tasks"></div></div>
+<div id="history" hidden><h3><span data-en="Task history">任务记录</span></h3><div id="tasks"></div></div>
 <p role="alert" id="error"></p>
 </section>
 <aside>
@@ -62,12 +74,20 @@
 <path d="m124 61 5 5 9-10" stroke="white"/>
 <path d="M44 55h22M55 44v22m133-7 7 6-7 6m12 0h13"/>
 </svg>
-<h3>连接须知</h3>
-<p>让两台电脑接入同一可信网络或手机热点。只把连接地址告诉现场维修人员。</p>
-<p>默认只读。开启审批后，每条命令仍需双方单独确认。</p>
-<p>取消无法撤回已发出的数据和已完成的修改。请保留此页面和终端。刷新或关闭页面会结束协助。</p>
+<h3><span data-en="This computer">本机概要</span></h3>
+<p id="machine"></p>
+<div id="permissions" hidden>
+<h3><span data-en="Permissions">授权状态</span></h3>
+<p id="access"></p>
+<h3><span data-en="Recent actions">最近操作</span></h3>
+<ol id="activity"></ol>
+</div>
+<h3><span data-en="Before you connect">连接须知</span></h3>
+<p><span data-en="Use the same trusted network or hotspot. Only share the session address with the technician.">让两台电脑接入同一可信网络或手机热点。只把连接地址告诉现场维修人员。</span></p>
+<p><span data-en="Access starts read-only. Each command requires confirmation on both sides.">默认只读。开启审批后，每条命令仍需双方单独确认。</span></p>
+<p><span data-en="Cancellation cannot undo changes or recall data. Keep this page and terminal open. Refreshing or closing this page ends support.">取消无法撤回已发出的数据和已完成的修改。请保留此页面和终端。刷新或关闭页面会结束协助。</span></p>
 <strong id="priv"></strong>
 </aside>
 </main>
-<footer id="footer">本机页面，无需访问互联网</footer>
+<footer id="footer"><span data-en="Local page, no internet required">本机页面，无需访问互联网</span></footer>
 </html>

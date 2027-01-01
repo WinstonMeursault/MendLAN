@@ -1,4 +1,4 @@
-# MendLAN v1.2.0 命令行与会话 API
+# MendLAN v1.3.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -73,7 +73,7 @@ mendlan inspect TOPIC
 
 - `diagnose` 在本机采集。`serve` 等待单次诊断请求，`--announce` 允许普通 `discover` 发现。主控运行 `connect`。机主可在采集中按回车撤销。网络传输的单次报告上限为 4 MiB。H 范围 1–720 小时，默认 24。
 - `diagnose` 和 `connect` 默认输出包含事件正文的**原始 JSON**。`connect` 即使指定了格式，也会把原始数据传给主控后再转换。若只允许传摘要，请使用持续会话中的 `diagnose`。
-- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。也可输入一份 `join --save` 会话 JSONL。摘要和 Markdown 不能作为输入。
+- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。也可输入一个离线体检包或一份 `join --save` 会话 JSONL。摘要和 Markdown 不能作为输入。
 - `inspect` 返回含 `topic`、`platform`、`collected_utc` 和专项字段的 JSON 对象。单项限时 25 秒，最大 20 KiB。检查 `issue`、`issues`、缺失值和 null。本地失败时返回 `topic`、`error` 并以非零码退出。
 
 ```sh
@@ -106,6 +106,23 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `network` | 统计接口、私有与链路本地 IPv4 地址数量。检查默认网关和 DNS 配置，不返回地址，不发起外部探测。Unix 网关检查仅覆盖 IPv4。 |
 
 Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。
+
+### 离线体检包
+
+无需配对或互联网。运行 `mendlan checkup` 预览本机体检数据，或在机主网页选择「仅做本机体检」。网页使用回环地址，与远程协助互斥。检查结束后展开「查看完整导出内容」，确认后点击「下载脱敏包」。取消或清除并返回可丢弃本次内存数据，已下载的副本需自行保管。
+
+网页默认中文，右上角可切换英文，配色跟随系统。用 Tab 移动焦点，用 Enter 或空格操作按钮。网卡按连接状态、地址类型及名称启发式排序，仍可手动选择虚拟网卡。页面显示本机系统、架构、可用线程数、版本、当前任务、授权状态和最近五项机主操作。操作列表仅含时间和类别，会话结束后清除。
+
+```text
+mendlan checkup [--export PATH]
+mendlan checkup --export "offline case.jsonl"
+mendlan report "offline case.jsonl" --format summary
+mendlan report "offline case.jsonl" > repair.md
+```
+
+本机命令顺序执行八项 `inspect` 和最近 24 小时的诊断摘要，专项参数只在 `join` 会话中使用。进度写入标准错误，标准输出为完整 JSONL 预览。默认不写文件。`--export PATH` 在本次采集时额外写出与预览相同的内容，父目录须已存在，不能覆盖或包含 `..` 路径分量。重新执行会重新采样。可直接将标准输出传给 `mendlan report -`。
+
+单一 UTF-8 文件沿用 v1.2 记录结构，每行另含 `bundle_version: 1`。共九行，依次为 system、hardware、disk、battery、performance、drivers、crash、network、diagnose。任务号为 1–9，`focus` 为 basic。单项失败仍保留原因。整包沿用 8 MiB 和单行 65535 字节限制，须有末尾换行。拒绝未知版本、混合来源、缺行和顺序错误。导入不解压、不访问包内路径。包内不含日志正文、命令输出、设备序列号字段或转储文件。硬件型号和时间仍可能识别设备，转交前请复核。
 
 <a id="logs"></a>
 

@@ -34,3 +34,47 @@ pre{font:bold clamp(15px,2.2vw,24px)/1.6 ui-monospace,monospace;white-space:pre-
 #tasks div{border-bottom:1px solid #dae4df;padding:8px 0}
 footer{text-align:center;font-size:13px;margin:28px 0}
 @media(max-width:740px){main{grid-template-columns:100%;margin-top:20px}body{padding:0 14px}header,section,aside{padding:20px}aside svg{display:none}aside h3{margin-top:0}h1{font-size:26px}}
+#meter{width:100%;accent-color:#12634f}
+#checks div{padding:8px 0;border-bottom:1px solid #dae4df;overflow-wrap:anywhere}
+details{margin:16px 0}
+summary{cursor:pointer;font-weight:600}
+#preview{max-height:320px;overflow:auto;font:13px/1.5 ui-monospace,monospace}
+#machine,#access{white-space:pre-line}
+#activity{padding:0;list-style:none;font-size:14px;font-variant-numeric:tabular-nums}
+#activity li{padding:5px 0}
+#live{padding:12px 14px;background:#ebf5ef;border-radius:10px;margin-bottom:12px;overflow-wrap:anywhere}
+.tools{display:flex;align-items:center;gap:12px}
+#language{width:auto;font-size:14px;padding:6px 10px}
+header,.tools,#controls{flex-wrap:wrap}
+#controls{display:flex;gap:8px}
+section,aside,.check span{min-width:0}
+input[type=checkbox]{flex:none}
+button,select{max-width:100%}
+button,h1,li{overflow-wrap:anywhere}
+:focus-visible{outline:3px solid #176eca;outline-offset:3px}
+h1:focus{outline:none}
+@media(max-width:480px){
+  header{padding:14px 0;gap:12px}
+  header b{font-size:19px}
+  .tools{flex:1;justify-content:flex-end;gap:8px}
+  #badge{padding:5px 10px}
+  #proposal,#logRequest{padding:12px}
+  #controls button{width:100%}
+}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark}
+  body{background:#0f1a18;color:#edf7f2}
+  section,input,select,button,#line,#logScope{background:#192a26;border-color:#425c52}
+  section{box-shadow:none}
+  aside,pre,#live,button:hover{background:#223d35}
+  p,footer,#tasks{color:#c1d5ce}
+  header,#tasks div,#checks div{border-color:#37534b}
+  small,button,#badge{color:#95eace}
+  #badge{background:#20483b}
+  .primary{color:#102c22;background:#86e0be;border-color:#86e0be}
+  .primary:hover{background:#adf3d7}
+  .danger,#error,#priv,#deny{color:#ffb9b0}
+  .danger,#deny{background:#412823;border-color:#7c4d44}
+  #proposal,#logRequest{background:#44361e}
+  :focus-visible{outline-color:#8fc9ff}
+}

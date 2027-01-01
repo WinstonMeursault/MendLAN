@@ -21,6 +21,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     State,
+    Checkup,
     Exit,
     Start {
         ip: Ipv4Addr,
@@ -56,6 +57,46 @@ struct Shared {
     stop: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     state: Mutex<Value>,
+}
+
+struct LocalCheck {
+    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<Value>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl LocalCheck {
+    fn start() -> Self {
+        use crate::diagnostics::{inspect, report::offline};
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(json!({"phase":"offline"})));
+        let view = state.clone();
+        let flag = stop.clone();
+        let worker = thread::spawn(move || {
+            let result = offline::collect(&|| flag.load(Ordering::Acquire), |i, kind| {
+                *view.lock().unwrap() =
+                    json!({"phase":"offline","kind":kind,"index":i+1,"total":offline::KINDS.len()});
+            });
+            *view.lock().unwrap() = match result {
+                Ok(text) => json!({"phase":"offline","preview":text}),
+                Err(e) => json!({"phase":"offline","failure":inspect::reason(&e)}),
+            };
+        });
+        Self {
+            stop,
+            state,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for LocalCheck {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 struct Run {
@@ -243,17 +284,84 @@ fn open(url: &str) {
     }
 }
 
+// Interface names are hints only. Keep every eligible address selectable.
+fn rank(name: &str, up: bool, p2p: bool, link_local: bool) -> u8 {
+    let lower = name.to_lowercase();
+    let virtual_adapter = p2p
+        || [
+            "tailscale",
+            "utun",
+            "tun",
+            "tap",
+            "wg",
+            "bridge",
+            "br-",
+            "awdl",
+            "llw",
+            "docker",
+            "veth",
+            "vethernet",
+            "virbr",
+            "vmnet",
+            "vbox",
+            "vmware",
+            "virtualbox",
+            "zerotier",
+            "vpn",
+            "hamachi",
+            "wireguard",
+            "wsl",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix));
+    if !up {
+        3
+    } else if virtual_adapter {
+        2
+    } else if link_local {
+        1
+    } else {
+        0
+    }
+}
+
+#[test]
+fn prefer_active_lan_to_virtual_or_disconnected_interfaces() {
+    for name in ["en0", "Ethernet", "Wi-Fi", "wlan0"] {
+        assert_eq!(rank(name, true, false, false), 0);
+    }
+    for name in [
+        "utun3",
+        "tailscale0",
+        "vEthernet (WSL)",
+        "docker0",
+        "VMware Network Adapter",
+    ] {
+        assert!(rank(name, true, false, false) > rank("en1", true, false, true));
+    }
+    assert!(rank("en0", false, false, false) > rank("en1", true, false, false));
+    assert!(rank("en0", true, true, false) > 0);
+}
+
 pub fn run(no_open: bool) -> io::Result<()> {
     let admin = privilege::elevated()?;
     let mut interfaces = vec![];
-    for item in if_addrs::get_if_addrs()? {
+    for item in if_addrs::get_if_addrs().unwrap_or_default() {
         if let std::net::IpAddr::V4(ip) = item.ip()
             && (ip.is_private() || ip.is_link_local())
         {
-            interfaces.push((ip, item.name));
+            let priority = rank(
+                &item.name,
+                item.is_oper_up(),
+                item.is_p2p,
+                ip.is_link_local(),
+            );
+            interfaces.push((ip, item.name, priority));
         }
     }
-    interfaces.push((Ipv4Addr::LOCALHOST, "仅本机测试".into()));
+    interfaces.sort_by_key(|item| item.2);
+    interfaces.push((Ipv4Addr::LOCALHOST, String::new(), 4));
+    let machine = json!({"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"version":env!("CARGO_PKG_VERSION"),"threads":thread::available_parallelism().ok().map(|n|n.get())});
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
@@ -272,6 +380,7 @@ pub fn run(no_open: bool) -> io::Result<()> {
     }
     let mut deadline = Instant::now() + Duration::from_secs(120);
     let mut run: Option<Run> = None;
+    let mut local: Option<LocalCheck> = None;
     let mut generation = 0u64;
     let mut reason = "ready";
     while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
@@ -341,11 +450,23 @@ pub fn run(no_open: bool) -> io::Result<()> {
                 break;
             }
             _ if header(&req, "X-Session") != Some(&generation.to_string()) => false,
+            Action::Checkup if run.is_none() && local.is_none() => {
+                local = Some(LocalCheck::start());
+                generation += 1;
+                true
+            }
+            Action::Stop if local.is_some() => {
+                local = None;
+                generation += 1;
+                reason = "ready";
+                true
+            }
             Action::Start {
                 ip,
                 minutes,
                 announce,
             } if run.is_none()
+                && local.is_none()
                 && (1..=120).contains(&minutes)
                 && interfaces.iter().any(|i| i.0 == ip) =>
             {
@@ -379,8 +500,9 @@ pub fn run(no_open: bool) -> io::Result<()> {
         let state = run
             .as_ref()
             .map(|r| r.shared.state.lock().unwrap().clone())
+            .or_else(|| local.as_ref().map(|r| r.state.lock().unwrap().clone()))
             .unwrap_or_else(|| json!({"phase":"idle","reason":reason}));
-        let body = json!({"ok":valid,"session":generation,"admin":admin,"interfaces":interfaces,"state":state});
+        let body = json!({"ok":valid,"session":generation,"admin":admin,"interfaces":interfaces,"machine":machine,"state":state});
         respond(req, 200, "application/json", &body.to_string());
     }
     Ok(())

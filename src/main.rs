@@ -86,7 +86,13 @@ enum Action {
     Inspect { topic: diagnostics::inspect::Topic },
     /// Show the local build target
     Info,
-    /// Convert raw JSON or join --save JSONL (use - for stdin)
+    /// Preview a redacted offline checkup as JSON Lines, without a peer
+    Checkup {
+        /// Also write the same preview to a new file
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
+    /// Convert an offline bundle, raw JSON or join --save JSONL (use - for stdin)
     Report {
         input: PathBuf,
         #[arg(long, value_enum, default_value = "markdown")]
@@ -220,6 +226,7 @@ fn main() -> io::Result<()> {
         Action::Offer { address, path } => files::run(address, &path, false, true)?,
         Action::Upload { address, path } => files::run(address, &path, true, true)?,
         Action::Download { address, path } => files::run(address, &path, true, false)?,
+        Action::Checkup { export } => report::offline::run(export.as_deref())?,
         Action::Report { input, format } => report::convert(&input, format)?,
         Action::Diagnose { hours, format } => diagnostics::collect(hours)?.emit(format)?,
         Action::Logs(query) => println!("{}", query.resolve()?.run(&|| false)?),

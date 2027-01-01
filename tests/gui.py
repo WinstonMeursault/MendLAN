@@ -43,6 +43,12 @@ try:
     stopped = request({"action": "stop"}, **{"X-Session": "1"})["state"]
     assert stopped["phase"] == "idle" and stopped["reason"] == "cancelled"
     assert request(state)["state"] == stopped
+    current = {"X-Session": "1"}
+    assert request({"action":"checkup"}, **current)["state"]["phase"] == "offline"
+    current = {"X-Session":"2"}
+    assert not request(start, **current)["ok"]
+    assert not request({"action":"checkup"}, **current)["ok"]
+    assert request({"action":"stop"}, **current)["state"]["phase"] == "idle"
     request({"action": "exit"})
     assert gui.wait(timeout=5) == 0
 finally:

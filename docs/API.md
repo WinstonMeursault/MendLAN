@@ -1,4 +1,4 @@
-# MendLAN v1.2.0 CLI and session API
+# MendLAN v1.3.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -73,7 +73,7 @@ mendlan inspect TOPIC
 
 - `diagnose` collects locally. `serve` waits for one diagnostic request. `--announce` makes it visible to plain `discover`. The operator runs `connect`. The owner may press Enter to revoke during collection. Network reports are limited to 4 MiB. H is 1–720 hours, default 24.
 - Both `diagnose` and `connect` default to **raw JSON**, including event messages. With `connect`, raw data crosses the network even if the operator formats it locally. Use attended `diagnose` to send only a summary.
-- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Alternatively supply one JSONL file from `join --save`. Summaries and Markdown are not valid inputs.
+- `--format summary` emits filtered JSON. `--format markdown` emits a Chinese Markdown report. `report` converts one existing raw report, up to 8 MiB, default Markdown. INPUT is a local path or `-` for stdin. Alternatively supply an offline checkup bundle or one JSONL file from `join --save`. Summaries and Markdown are not valid inputs.
 - `inspect` returns one JSON object with `topic`, `platform`, `collected_utc` and topic fields. Budget 25 seconds, maximum 20 KiB. Check `issue`, `issues`, missing and null values. A failed local query returns `topic` and `error` and exits nonzero.
 
 ```sh
@@ -106,6 +106,23 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `network` | Counts interfaces, private and link-local IPv4 addresses. Reports gateway and DNS configuration flags without addresses or external probes. Unix gateway checks cover IPv4 only. |
 
 Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
+
+### Offline checkup bundle
+
+No pairing or internet is needed. Run `mendlan checkup` locally or choose **Check this computer offline** in the owner console. The browser uses loopback. Offline checks and remote assistance cannot run together. Expand **View exact export contents**, then choose **Download redacted bundle** after review. Cancel or clear the checkup to discard the in-memory copy. Downloads remain on disk.
+
+The page starts in Chinese. Select English at the top right. Colors follow the system. Use Tab to move focus and Enter or Space for buttons. The interface list favors active LAN addresses using status, address type and name hints. Virtual adapters remain selectable. The console shows the OS, architecture, available threads, version, current tasks, permissions and five recent owner actions. The action list retains only time and category until the session ends.
+
+```text
+mendlan checkup [--export PATH]
+mendlan checkup --export "offline case.jsonl"
+mendlan report "offline case.jsonl" --format summary
+mendlan report "offline case.jsonl" > repair.md
+```
+
+The local command runs all eight snapshots and a 24-hour diagnosis in sequence. Focus arguments are available inside `join` only. Progress goes to stderr. Stdout contains the full JSONL preview. No file is created by default. `--export PATH` also saves those same bytes during that run. Use an existing parent directory, a new filename and no `..` path components. Running again takes new samples. You can pipe stdout into `mendlan report -`.
+
+The single UTF-8 file uses v1.2 rows with `bundle_version: 1` on every line. The nine ordered records are system, hardware, disk, battery, performance, drivers, crash, network and diagnose. IDs run from 1 to 9 with focus basic. Failures retain a reason. The 8 MiB total limit, 65535-byte row limit and final newline apply. Unknown versions, mixed sessions, missing rows and incorrect order are rejected. Reading the file never extracts archives or follows embedded paths. Bundles omit log messages, command output, device serial fields and dump files. Review models and timestamps before sharing as these may still identify a computer.
 
 <a id="logs"></a>
 

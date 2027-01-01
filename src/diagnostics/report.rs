@@ -1,5 +1,6 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
 mod case;
+pub mod offline;
 use super::{Event, Report, hardware::Hardware};
 use serde::Serialize;
 use std::{
