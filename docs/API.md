@@ -1,4 +1,4 @@
-# MendLAN v1.6.0 CLI and session API
+# MendLAN v1.6.1 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -96,6 +96,9 @@ Use one session per JSONL file with up to 32 rows, at most 65535 bytes per line 
 - Cross-snapshot pairing by temporary IDs (`disk_id`, `partition_id`, `volume_id`, `battery_id`) or array index is forbidden. `disk` computes the system volume free-space delta only when each side has a unique system volume (one `system: true` volume, or Unix `system_volume_bytes` + `free_bytes`); otherwise it records `"disk_volumes_unpaired"`. `battery` computes full-charge capacity, health percentage, and cycle deltas only when each side has a single battery with matching capacity units (`mwh`/`uwh`/`mah`/`uah`) and no `battery_links_partial`; otherwise it records `"battery_unpaired"`.
 - Confirm both files came from the same device. `reboot_likely` requires both device collection times, consistent boot times and a second boot more than one second after the first sample. Check event history for confirmation. Only recognized release formats are retained.
 - Unavailable SMART readings, incomplete driver problem lists and limited diagnostic event coverage produce `null` for affected counts and deltas. A complete observation with no problems yields `0`.
+- Since v1.6.1, check for `null` before reading a disk health breakdown or a volume count. Missing free space suppresses the low-space count. A missing health provider does not invalidate known volume readings.
+- `diagnose_scope_mismatch` means diagnostic sources or window lengths differ or cannot be verified. Event and finding counts remain visible when known, with null deltas and affected guidance under `not_comparable`. Driver limits, missing GPU data and a capped timeline alone do not invalidate event totals.
+- `monitor_plan_mismatch` means the sampling intervals or durations differ. Peaks and missing counts remain visible without their deltas. Match both settings and reproduce the same workload for a useful comparison.
 - Logs use the latest completed query per channel, source, event ID set, severity, window duration, page and page size. Unmatched scopes, sources redacted to `other`, pagination and truncated results trigger `logs_not_comparable`.
 - `guidance` groups changes into `new`, `persisting`, `not_observed_in_after` and, for insufficient evidence, `not_comparable` (not triggering in the post-repair sample does not by itself prove the root cause is eliminated; incomplete `before_status`/`after_status` is flagged separately). `topics` covers 10 fixed topics: `system` (including `boot_utc` changes and filtered version fields), `hardware`, `drivers`, `disk`, `battery`, `performance` (marked `single_snapshot_only`), `crash`, `network`, `diagnose` (`findings` by `(source, id)` and `latest_utc`), and `monitor` (7 metrics `high` peaks and `missing` counts, `gap_slot_count`, `events_truncated`, and `sample_issues`).
 
@@ -114,7 +117,7 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `disk` | Capacity and free space. See Windows links below. Mac checks system volume SMART when available. Linux omits SMART. |
 | `battery` | Charge, cycle count, design and full capacities where available. Compare the same battery and units only. |
 | `performance` | CPU, memory and disk snapshot. Mac disk sampling uses the first disk. |
-| `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. Mac counts .panic files and Linux counts .crash files. No dump contents. |
+| `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. A seventeenth match sets `bugchecks_truncated` and `bugchecks_limit`. For truncated lists or older 16-row lists without the flag, `diff` returns a null total and delta with `bugchecks_incomplete`. Mac counts .panic files and Linux counts .crash files. No dump contents. |
 | `network` | Counts interfaces, private and link-local IPv4 addresses. Reports gateway and DNS configuration flags without addresses or external probes. Unix gateway checks cover IPv4 only. |
 
 Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
