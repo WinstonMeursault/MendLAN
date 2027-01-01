@@ -60,6 +60,18 @@ pub enum Op {
         #[arg(value_parser=clap::value_parser!(u8).range(1..=32))]
         id: u8,
     },
+    /// Build a JSON report from completed, failed or cancelled tasks
+    Report {
+        #[arg(required = true, value_delimiter = ',')]
+        ids: Vec<u8>,
+    },
+    /// Compare two disjoint selections of finished tasks, in supplied order
+    Diff {
+        #[arg(long, required = true, value_delimiter = ',')]
+        before: Vec<u8>,
+        #[arg(long, required = true, value_delimiter = ',')]
+        after: Vec<u8>,
+    },
     /// Look up a task by ID
     Task {
         #[arg(value_parser=clap::value_parser!(u8).range(1..=32))]
@@ -74,6 +86,23 @@ pub enum Op {
     CancelCheckup,
     /// End the pairing and discard results
     Close,
+}
+
+impl Op {
+    pub(super) fn valid_selection(&self) -> bool {
+        let mut seen = [false; 33];
+        let mut valid = |ids: &[u8]| {
+            !ids.is_empty()
+                && ids.iter().all(|&id| {
+                    (1..=32).contains(&id) && !std::mem::replace(&mut seen[id as usize], true)
+                })
+        };
+        match self {
+            Self::Report { ids } => valid(ids),
+            Self::Diff { before, after } => valid(before) && valid(after),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,8 +151,12 @@ pub fn call(id: &str, op: Op, ai: bool) -> io::Result<Value> {
     if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let request = serde_json::to_string(&Tool { ai, op })?;
+    if request.len() >= 4096 {
+        return Ok(rejected("request_too_large"));
+    }
     let mut stream = local::connect(id)?;
-    writeln!(stream, "{}", serde_json::to_string(&Tool { ai, op })?)?;
+    writeln!(stream, "{request}")?;
     let answer = receive(&mut stream, 65536)?;
     stream.write_all(b"\n")?;
     Ok(answer)
@@ -131,6 +164,8 @@ pub fn call(id: &str, op: Op, ai: bool) -> io::Result<Value> {
 
 #[derive(Default)]
 struct Broker {
+    save: Option<export::Save>,
+    report_id: String,
     batch: checkup::Checkup,
     tasks: BTreeMap<u64, Value>,
     paused: bool,
@@ -210,7 +245,7 @@ impl Broker {
                         row["result"] = if kind == "monitor" {
                             diagnostics::monitor::checked(&event["result"])?
                         } else {
-                            report::safe_result(&event["result"])?
+                            report::managed_result(kind, &event["result"])?
                         };
                         if kind == "logs" {
                             let data = &event["result"];
@@ -225,10 +260,23 @@ impl Broker {
                             }
                             row["next_available"] = json!(self.cursors.contains_key(&id));
                         }
-                    } else if state == "failed" {
-                        row["reason"] = json!(report::safe_reason(
-                            event["reason"].as_str().unwrap_or_default()
-                        ));
+                    } else {
+                        row["result"] = Value::Null;
+                        row["reason"] = if state == "cancelled" {
+                            json!("cancelled")
+                        } else {
+                            json!(report::safe_reason(
+                                event["reason"].as_str().unwrap_or_default()
+                            ))
+                        };
+                    }
+                    row["recorded_utc"] = json!(
+                        time::OffsetDateTime::now_utc()
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .map_err(io::Error::other)?
+                    );
+                    if let Some(save) = &mut self.save {
+                        export::append(save, row, row["focus"].as_str())?;
                     }
                 }
                 Ok(None)
@@ -287,6 +335,32 @@ impl Broker {
         Ok(result)
     }
 
+    fn selection(&self, ids: &[u8]) -> Result<Vec<u8>, &'static str> {
+        let mut bytes = Vec::new();
+        for id in ids {
+            let mut row = self.tasks.get(&u64::from(*id)).ok_or("not_found")?.clone();
+            if row["event"] == "started" {
+                return Err("task_pending");
+            }
+            row.as_object_mut().unwrap().remove("next_available");
+            row["session"] = json!(self.report_id);
+            serde_json::to_writer(&mut bytes, &row).map_err(|_| "invalid_report")?;
+            bytes.push(b'\n');
+        }
+        Ok(bytes)
+    }
+
+    fn summary(&self, before: &[u8], after: Option<&[u8]>) -> Result<Value, &'static str> {
+        let left = self.selection(before)?;
+        let right = after.map(|ids| self.selection(ids)).transpose()?;
+        let summary =
+            report::managed_summary(&left, right.as_deref()).map_err(|_| "invalid_report")?;
+        if summary.to_string().len() >= 65536 {
+            return Err("result_too_large");
+        }
+        Ok(summary)
+    }
+
     fn handle(&mut self, session: &mut Session, tool: Tool) -> io::Result<Value> {
         self.exchange(session, Request::Status)?;
         if self.closed {
@@ -296,6 +370,9 @@ impl Broker {
             return Ok(rejected("owner_ai_approval_required"));
         }
         let op = tool.op;
+        if !op.valid_selection() {
+            return Ok(rejected("invalid_selection"));
+        }
         let request = match op {
             Op::Cancel { id } | Op::Task { id } if !(1..=32).contains(&id) => {
                 return Ok(rejected("invalid_id"));
@@ -312,6 +389,10 @@ impl Broker {
             }
             Op::Close => Request::Close,
             _ if self.paused => return Ok(rejected("paused")),
+            Op::Report { ids } => return Ok(self.summary(&ids, None).unwrap_or_else(rejected)),
+            Op::Diff { before, after } => {
+                return Ok(self.summary(&before, Some(&after)).unwrap_or_else(rejected));
+            }
             Op::Task { id } => {
                 return Ok(self
                     .tasks
@@ -373,7 +454,7 @@ impl Broker {
     }
 }
 
-pub fn open(address: SocketAddr) -> io::Result<()> {
+pub fn open(address: SocketAddr, save: Option<&std::path::Path>) -> io::Result<()> {
     let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
     let mut session = pair(socket, true, approve)?;
     let mut broker = Broker::default();
@@ -387,6 +468,9 @@ pub fn open(address: SocketAddr) -> io::Result<()> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(io::Error::other)?;
     let id = format!("{:032x}", u128::from_be_bytes(bytes));
+    broker.save = save.map(export::create).transpose()?;
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    broker.report_id = format!("{:032x}", u128::from_be_bytes(bytes));
     let (tx, rx) = mpsc::sync_channel(1);
     let (stop, interrupted) = mpsc::sync_channel(1);
     ctrlc::set_handler(move || {
@@ -448,6 +532,46 @@ mod tests {
         assert!(row.get("instructions").is_none() && row.get("next_cursor").is_none());
         assert!(!broker.closed);
         assert!(report::safe_result(&json!({"events":[{"message":"private"}]})).is_err());
+    }
+
+    #[test]
+    fn managed_reports_reject_pending_and_oversized_selections() {
+        let mut broker = Broker {
+            report_id: "a".repeat(32),
+            ..Broker::default()
+        };
+        let ids: Vec<u8> = (1..=32).collect();
+        let events = vec![
+            json!({"source":"Application Error","id":1000,"time":"2026-01-01T00:00:00Z","level":2});
+            64
+        ];
+        for id in &ids {
+            broker
+                .observe(&json!({"event":"started","kind":"logs","id":id}))
+                .unwrap();
+            assert_eq!(broker.summary(&[*id], None).unwrap_err(), "task_pending");
+            broker
+                .observe(&json!({"event":"completed","kind":"logs","id":id,"result":{
+                    "query":{"channel":"application","messages":false},"events":events,
+                    "next_cursor":"untrusted","private":"sensitive"
+                }}))
+                .unwrap();
+        }
+        assert_eq!(broker.summary(&ids, None).unwrap_err(), "result_too_large");
+        let small = broker.summary(&[1], None).unwrap().to_string();
+        for hidden in ["sensitive", "untrusted", &broker.report_id] {
+            assert!(!small.contains(hidden));
+        }
+        broker
+            .observe(&json!({"event":"started","kind":"diagnose","id":2}))
+            .unwrap();
+        broker
+            .observe(&json!({"event":"cancelled","kind":"diagnose","id":2}))
+            .unwrap();
+        assert_eq!(
+            broker.summary(&[2], None).unwrap()["records"][0]["data"]["issue"],
+            "cancelled"
+        );
     }
 
     #[test]

@@ -431,6 +431,10 @@ struct SingleBattery {
 }
 
 /// 入口：读取并校验两份文件，执行对比并按指定格式输出到标准输出。
+pub(super) fn summary(before: &ParsedCase, after: &ParsedCase) -> io::Result<Value> {
+    Ok(serde_json::to_value(build_diff(before, after)?)?)
+}
+
 pub(super) fn run(before: &Path, after: &Path, format: Format) -> io::Result<()> {
     let before_case = read_case_file(before)?;
     let after_case = read_case_file(after)?;

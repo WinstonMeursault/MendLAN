@@ -12,6 +12,8 @@ const VERSION: &str = "2025-11-25";
 fn tools() -> Value {
     let id = json!({"id":{"type":"integer","minimum":1,"maximum":32}});
     let topics = Topic::value_variants();
+    let ids =
+        json!({"type":"array","items":id["id"],"uniqueItems":true,"minItems":1,"maxItems":32});
     let items = [
         (
             "status",
@@ -65,6 +67,18 @@ fn tools() -> Value {
             "Continue the index for a completed logs task with next_available. Read the new task by ID.",
             id.clone(),
             vec!["id"],
+        ),
+        (
+            "report",
+            "Summarize selected finished task IDs from this session, in the supplied order. No file access.",
+            json!({"ids":ids}),
+            vec!["ids"],
+        ),
+        (
+            "diff",
+            "Compare two disjoint sets of finished task IDs from this session. Check warnings and limitations.",
+            json!({"before":ids,"after":ids}),
+            vec!["before", "after"],
         ),
         (
             "task",
@@ -141,7 +155,7 @@ fn operation(params: &Value) -> Option<Op> {
     {
         return None;
     }
-    Some(op)
+    op.valid_selection().then_some(op)
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -255,10 +269,34 @@ mod tests {
     }
 
     #[test]
+    fn report_selections_are_bounded_and_disjoint() {
+        for ids in [
+            json!([]),
+            json!([0]),
+            json!([33]),
+            json!([1, 1]),
+            json!([true]),
+            json!("case.jsonl"),
+        ] {
+            assert!(operation(&json!({"name":"mendlan_report","arguments":{"ids":ids}})).is_none());
+        }
+        assert!(
+            operation(&json!({"name":"mendlan_diff","arguments":{"before":[1],"after":[1,2]}}))
+                .is_none()
+        );
+        assert!(
+            operation(&json!({"name":"mendlan_diff","arguments":{"before":[1],"after":[2]}}))
+                .is_some()
+        );
+    }
+
+    #[test]
     fn every_advertised_tool_routes_to_a_typed_operation() {
         for item in tools().as_array().unwrap() {
             let name = item["name"].as_str().unwrap();
             let args = match name {
+                "mendlan_report" => json!({"ids":[1]}),
+                "mendlan_diff" => json!({"before":[1],"after":[2]}),
                 "mendlan_inspect" => json!({"topic":"hardware"}),
                 "mendlan_task" | "mendlan_logs_next" | "mendlan_cancel" => json!({"id":1}),
                 _ => json!({}),
