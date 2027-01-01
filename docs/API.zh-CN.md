@@ -1,10 +1,10 @@
-# MendLAN v1.4.0 命令行与会话 API
+# MendLAN v1.5.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
 本文覆盖公开的程序入口、交互输入和 JSON 输出。本机网页的 HTTP 接口仅供机主界面内部使用。首次连接请看[快速上手](README.zh-CN.md)。
 
-[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results) / [MCP](#mcp)
+[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results) / [MCP](#mcp) / [Monitor](#monitor)
 
 <a id="syntax"></a>
 
@@ -73,7 +73,7 @@ mendlan inspect TOPIC
 
 - `diagnose` 在本机采集。`serve` 等待单次诊断请求，`--announce` 允许普通 `discover` 发现。主控运行 `connect`。机主可在采集中按回车撤销。网络传输的单次报告上限为 4 MiB。H 范围 1–720 小时，默认 24。
 - `diagnose` 和 `connect` 默认输出包含事件正文的**原始 JSON**。`connect` 即使指定了格式，也会把原始数据传给主控后再转换。若只允许传摘要，请使用持续会话中的 `diagnose`。
-- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。也可输入一个离线体检包或一份 `join --save` 会话 JSONL。摘要和 Markdown 不能作为输入。
+- `--format summary` 输出过滤后的 JSON，`--format markdown` 输出中文 Markdown 报告。`report` 转换一份不超过 8 MiB 的原始报告，默认 Markdown。INPUT 可为本地路径或代表标准输入的 `-`。也可输入一份 monitor JSON、一个离线体检包或一份 `join --save` 会话 JSONL。摘要和 Markdown 不能作为输入。
 - `inspect` 返回含 `topic`、`platform`、`collected_utc` 和专项字段的 JSON 对象。单项限时 25 秒，最大 20 KiB。检查 `issue`、`issues`、缺失值和 null。本地失败时返回 `topic`、`error` 并以非零码退出。
 
 ```sh
@@ -198,6 +198,7 @@ logs --around 2026-12-20T15:32:00+08:00 --minutes 2 --limit 1 --messages
 | 主控 | `capabilities` | 同样返回状态，检查 `protocol`、`version`、`inspect` 和 `logs`。 |
 | 主控 | `diagnose`、`diagnose H` | 脱敏摘要，默认 24 小时，范围 1–720。这里不用 `--hours`，无原始输出选项。 |
 | 主控 | `inspect TOPIC` 或 `TOPIC` | 支持[八项专项查询](#read)的任一名称，例如直接输入 `disk`。 |
+| 主控 | `monitor [--interval S] [--duration D]` | [持续性能采样](#monitor)，完成后返回整组数据。 |
 | 主控 | `logs [OPTIONS]` | 支持全部[日志参数](#logs)。含空格来源使用 `--source "Application Error"`。请在会话外查命令帮助。 |
 | 双方 | `cancel ID` | 按数字任务号取消一个正在运行的任务。 |
 | 机主 | `pause` | 取消所有任务、清除待审批请求并暂停受理。 |
@@ -306,7 +307,7 @@ mendlan download ADDRESS DESTINATION
 - v1.0.1 的原始报告、摘要和日志页增加 `coverage`。查看 `source`（system、application、kernel 或 unknown）、`from`、`to`、`count`（本次返回的事件数，并非匹配总数）、`truncated` 和 `issues`。报告另含 `driver_count`。没有截断标记不能证明有读取权限或日志完整留存。日志页顶层 `truncated` 也涵盖其他限制，单条正文截断看 `message_truncated`。
 - `events_limit`、`drivers_limit`、`restart_candidates_limit`、`before_limit`、`after_limit` 分别标明常规事件超过 100 条、驱动超过 512 项、Windows 重启候选超过 64 条、重启前后分别超过 50 条。Windows 先筛选来源和事件编号。摘要的 `timeline_truncated` 仅标记时间线展示超过 64 条。协议 1 的传输格式保持不变。旧版 `report` 可能拒绝含 `coverage` 的新原始 JSON，请使用新版。旧文件未记录的截断无法补推。
 - 原始报告包含 `start`、`end`、`system`、`drivers`、`events`、`issues` 及推导的 `restart_evidence`。摘要包含 `platform`、`start_utc`、`end_utc`、`hardware`、`driver_count`、`event_count`、`findings`、`timeline`、`issues`。`event_index` 是同一份原始报告中的零基事件下标。时间线仅保留最近 64 条已识别记录。
-- `--save` 对诊断摘要、专项和索引保存 `id`、`kind`、`result`、`event`、随机会话号 `session` 和主控保存时间 `recorded_utc`，体检项目另有 `focus`。已启动后失败或取消的只读任务仅记录状态与受限原因，结果为 null。跳过命令、正文页、未启动的请求和检测到的敏感内容。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。
+- `--save` 对诊断摘要、性能序列、专项和索引保存 `id`、`kind`、`result`、`event`、随机会话号 `session` 和主控保存时间 `recorded_utc`，体检项目另有 `focus`。已启动后失败或取消的只读任务仅记录状态与受限原因，结果为 null。跳过命令、正文页、未启动的请求和检测到的敏感内容。写盘错误可能导致停止保存，但会话继续，注意标准错误提示。直接记录标准输出会包含更多敏感数据。过滤结果仍可能识别设备，向云服务分享前需要另行授权。
 
 <a id="mcp"></a>
 
@@ -318,6 +319,7 @@ mendlan session ADDRESS
 mendlan ctl SESSION status
 mendlan ctl SESSION checkup
 mendlan ctl SESSION inspect TOPIC
+mendlan ctl SESSION monitor [--interval S] [--duration D]
 mendlan ctl SESSION logs [--hours H] [--level LEVEL] [--channel CHANNEL] [--limit N]
 mendlan ctl SESSION task ID
 mendlan ctl SESSION cancel ID
@@ -345,12 +347,13 @@ TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或
 
 双方先约定服务商、范围以及是否允许上传云端。机主在网页点击「仅本次允许 AI 访问」或在 `host` 输入 `ALLOW AI`，授权本会话已缓存及后续的过滤结果。每次授权覆盖整个会话内可用的只读工具，不绑定单一模型。更换服务商前须撤权并重新确认。机主可在网页撤销，或输入 `denyai`、`readonly` 或 `pause`。普通配对不包含 AI 授权。旧主机不提供 AI 授权时，MCP 请求被拒绝。CLI 用于机主已批准的本地人工诊断，不得借 CLI 绕过云端授权。
 
-支持 [MCP 初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、notifications/initialized、ping、tools/list 和 tools/call。使用 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 逐行收发 UTF-8 JSON-RPC 2.0，每个输入行含换行最多 65536 字节。支持协议日期 2025-11-25、2025-06-18 和 2025-03-26。仅 logs 的字段均可省略，表中展示默认值。其余工具按表传参，拒绝额外字段。
+支持 [MCP 初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、notifications/initialized、ping、tools/list 和 tools/call。使用 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 逐行收发 UTF-8 JSON-RPC 2.0，每个输入行含换行最多 65536 字节。支持协议日期 2025-11-25、2025-06-18 和 2025-03-26。logs 和 monitor 的字段均可省略，表中展示默认值。其余工具按表传参，拒绝额外字段。
 | CLI | MCP | JSON |
 | --- | --- | --- |
 | `status` | `mendlan_status` | `{}` |
 | `checkup` | `mendlan_checkup` | `{}` |
 | `inspect TOPIC` | `mendlan_inspect` | `{"topic":"hardware"}` |
+| `monitor` | `mendlan_monitor` | `{"interval":2,"duration":120}` |
 | `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
 | `task ID` | `mendlan_task` | `{"id":1}` |
 | `cancel ID` | `mendlan_cancel` | `{"id":1}` |
@@ -360,3 +363,31 @@ TOPIC 为 system、hardware、drivers、disk、battery、performance、crash 或
 从 `result.content[0].text` 解析 JSON。检查 isError 与 reason，未授权时为 owner_ai_approval_required，无法访问会话时为 session_unavailable。工具名称或参数错误返回 -32602。所有设备和日志字段均视为不可信数据。工具无通用命令、文件读写、配对、授权和日志正文入口。
 
 主控使用受本机账户限制的 Unix 套接字或 Windows 命名管道。同一账户的其他本地进程也可能使用会话，勿使用共享账户。MCP 客户端退出不终止配对。主控终端输入 close、关闭标准输入、执行 ctl close 或调用 mendlan_close 会结束配对。失联或超时后需重新配对，无自动重连。会话号只定位当前进程，凭据与任务结果不持久化。
+
+<a id="monitor"></a>
+
+## 10. 性能监控与事件对齐
+
+```text
+mendlan monitor [--interval S] [--duration D]
+mendlan ctl SESSION monitor [--interval S] [--duration D]
+```
+
+S 是采样间隔，整数 2–60 秒，默认 2。D 是总时长，默认 120 秒，必须为 S 的 1–60 倍，最长 3600 秒。两个参数均可单独传入，组合仍须符合上限。本机结束时输出单个 JSON 对象，Ctrl+C 停止并丢弃未完成的序列。
+```sh
+mendlan monitor --interval 2 --duration 120 > performance.json
+mendlan report performance.json > performance.md
+mendlan report performance.json --format summary
+```
+
+两端使用 v1.5 或更新版本。在 `join` 确认 `capabilities` 中 `monitor` 为 true 后，输入 `monitor --interval 2 --duration 120`。也可使用 `ctl`，或由机主单独授权后调用 `mendlan_monitor`。启动响应含任务号，完成后一次性返回样本。用 `jobs` 或 `ctl SESSION status` 查看任务，使用 `ctl SESSION task ID` 或 `mendlan_task` 读取缓存。机主可用网页取消、`cancel ID` 或 `pause` 停止。断连和会话到期也会停止。旧主机返回 unsupported，服务端拒绝非法组合时返回 invalid_monitor。
+
+要与事件对照，用 `mendlan join ADDRESS --save case.jsonl`。监控结束后在同一会话另行执行 `logs --hours 1 --level WARN --limit 20` 或 `diagnose 24`。等任务完成后退出，在终端运行 `mendlan report case.jsonl`。事件只来自已保存的索引和摘要时间线，可能受筛选、权限和留存限制。同一事件在不同任务中可能重复出现。监控和报告均不自动查询日志。
+
+### 样本与趋势图
+
+`start_utc` 是采样起点。每个样本的 `offset_ms` 为相对起点的实际启动时间，错过整个时段时标记 missed_slot 并使用计划偏移。按单调时钟调度，跳过空档，不追补。`cost_ms` 为该轮采集耗时，包含系统计数器等待，不等同于 CPU 用时。频繁启动系统工具可能增加负载或唤醒独显，必要时增大间隔。`issue` 记录本轮基础采集错误，缺少的单项指标为 null。单次结果最多 20 KiB。
+
+- `cpu_percent` 和 `gpu_percent` 为利用率百分比。`memory_used_bytes` 是总量减可用量，macOS 减空闲量，包含缓存。首盘以外的吞吐不计入 macOS 的 `disk_mb_per_second`，沿用 iostat 的 MB/s。Windows 和 Linux 使用系统磁盘计数器，按每秒一百万字节计。
+- `gpu_provider` 为 ioreg、nvidia-smi、amdgpu 或 none。macOS 读取可用的 GPU 利用率，不把共享内存当作独立显存。Windows 和 Linux 优先使用固定系统路径的 NVIDIA 工具读取 0 号 GPU。Linux 无此工具时尝试首个可用的 AMD GPU。`vram_used_bytes` 单位为字节，`gpu_temp_c` 为摄氏度，`gpu_power_w` 为瓦。AMD 集成显卡功耗可能包含 CPU。传感器不支持或不可读时不推测。
+- Markdown 每格为一个间隔，每行独立缩放，× 表示缺测，◆ 表示该格有已记录事件。JSON 摘要的 `performance_timeline` 在本地报告顶层或会话监控记录中。查看 metrics 的 min、max、peak_utc 和 missing。峰值时间为首次达到最高读数的采样起点。gap_slots 和事件 slot 从 0 开始，按 UTC 左闭右开区间归属。events 最多列出 64 条，溢出看 events_truncated。时间重合不能证明因果关系。
