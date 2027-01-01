@@ -39,3 +39,7 @@ footer{text-align:center;font-size:13px;margin:28px 0}
 details{margin:16px 0}
 summary{cursor:pointer;font-weight:600}
 #preview{max-height:320px;overflow:auto;font:13px/1.5 ui-monospace,monospace}
+#machine,#access{white-space:pre-line}
+#activity{padding:0;list-style:none;font-size:14px;font-variant-numeric:tabular-nums}
+#activity li{padding:5px 0}
+#live{padding:12px 14px;background:#ebf5ef;border-radius:10px;margin-bottom:12px;overflow-wrap:anywhere}

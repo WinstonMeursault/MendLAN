@@ -71,6 +71,8 @@ with ExitStack() as cleanup:
     send("YES")
     page.click("#pair")
     page.wait_for_selector("#pause")
+    assert "MendLAN" in page.inner_text("#machine")
+    assert page.is_visible("#access")
     send("system")
     page.wait_for_selector("text=已完成")
     send("logs --messages --limit 1")
@@ -99,6 +101,8 @@ with ExitStack() as cleanup:
             page.click("#stop")
         client.wait(timeout=9)
         page.wait_for_selector("text=" + outcome)
+        for name in ["activity", "tasks", "line", "logScope", "code", "address"]:
+            assert not page.text_content("#" + name), name
         record = Path(tmp) / (mode + ".jsonl")
         client = connect()
         send("YES")

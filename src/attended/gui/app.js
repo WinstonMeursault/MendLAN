@@ -6,6 +6,12 @@ const headers = {Authorization: "Bearer " + token};
 let session = 0, busy = false, previousTasks, ticket, ended = false;
 
 const labels = {logs:"日志索引", log_messages:"日志正文", command:"命令", diagnose:"诊断", system:"系统版本", hardware:"硬件", drivers:"驱动与设备", disk:"磁盘", battery:"电池", performance:"性能", crash:"崩溃记录", network:"网卡统计"};
+const recent = [];
+function record(action) {
+  recent.unshift([new Date().toLocaleTimeString([], {hour12:false}), action]);
+  recent.length = Math.min(5, recent.length);
+}
+
 const endings = {
   ready: ["开启现场协助", "选择与维修端相同的网络，开始后将生成临时连接地址。"],
   cancelled: ["已取消等待", "本机已停止监听。需要协助时可重新开始。"],
@@ -21,11 +27,16 @@ const endings = {
   peer_closed: ["维修端已结束协助", "需要继续时请重新配对。"]
 };
 
-function render(data) {
-  const {state, interfaces, admin} = data;
+function render(data, action) {
+  const {state, interfaces, admin, machine} = data;
+  const os = {macos:"macOS", windows:"Windows", linux:"Linux"}[machine.platform] || machine.platform;
+  $("machine").textContent = os + " / " + machine.arch + (machine.threads ? " / " + machine.threads + " 个可用线程" : "") + "\nMendLAN " + machine.version;
   const {phase, peer, status} = state;
   if (!$("ip").length) {
-    for (const [ip, name] of interfaces) $("ip").add(new Option(ip + "（" + name + "）", ip));
+    for (const [ip, name, rank] of interfaces) {
+      const note = ["", "链路本地", "可能是虚拟网卡", "未连接", "仅本机测试"][rank];
+      $("ip").add(new Option([ip, name, note].filter(Boolean).join(" / "), ip));
+    }
   }
   if (session !== data.session) {
     previousTasks = ticket = undefined;
@@ -35,7 +46,16 @@ function render(data) {
   $("priv").textContent = admin ? "注意，当前程序具有管理员权限。" : "";
   $("badge").textContent = {offline:"本机体检",idle:"未连接", waiting:"等待中", connecting:"连接中", pairing:"待核对", active:status?.paused ? "已暂停" : "已配对"}[phase];
   for (const name of ["idle", "offline", "waiting", "pairing", "active"]) $(name).hidden = phase !== name;
-  $("history").hidden = phase !== "active";
+  $("permissions").hidden = $("history").hidden = phase !== "active";
+  if (phase !== "active") {
+    recent.length = 0;
+    previousTasks = ticket = undefined;
+    for (const id of ["activity","tasks","access","live","line","logScope","shell","warning"]) $(id).textContent = "";
+    $("phrase").value = "";
+    $("logReject").onclick = $("logShare").onclick = null;
+  }
+  if (phase !== "waiting") $("address").textContent = "";
+  if (phase !== "pairing") $("code").textContent = "";
   $("stop").hidden = phase === "idle";
   $("stop").textContent = phase === "pairing" ? "拒绝连接" : phase === "active" ? "结束协助" : "取消等待";
   const title = $("title"), tip = $("tip");
@@ -86,7 +106,21 @@ function render(data) {
     $("review").textContent = review.enabled ? "撤销审批并停止命令" : "开启逐条审批";
     $("review").onclick = () => act(review.enabled ? "readonly" : "review");
     const grant = status.log_request;
+    const running = tasks.filter(t => t.state === "running" || t.state === "cancelling");
+    $("live").textContent = paused ? "已暂停接收任务" : running.length ?
+      "当前任务　" + running.map(t => "#" + t.id + " " + labels[t.kind]).join(" / ") : "等待维修端请求";
+    $("access").textContent = paused ? "已暂停，命令审批已关闭" :
+      (review.enabled ? "诊断可用，命令逐条审批" : "仅允许只读诊断") + "\n" + (grant ? "日志正文等待核对" : "日志正文须逐页授权");
+    if (data.ok && ["pause","resume","review","readonly","deny","approve","log_decision","cancel"].includes(action)) record(action);
+    if (!recent.length) record("pair");
+    $("activity").replaceChildren(...recent.map(([time, action]) => {
+      const item = document.createElement("li");
+      const name = {pair:"配对成功",pause:"请求暂停",resume:"请求恢复",review:"请求开启审批",readonly:"请求撤权",deny:"拒绝命令",approve:"提交命令确认",log_decision:"提交正文决定",cancel:"请求停止任务"}[action];
+      item.textContent = time + "　" + name;
+      return item;
+    }));
     $("logRequest").hidden = !grant;
+    if (!grant) $("logScope").textContent = "";
     if (grant) {
       const {id, scope:q} = grant;
       $("logScope").textContent = [
@@ -103,6 +137,7 @@ function render(data) {
     $("proposal").hidden = !p;
     if (ticket !== p?.ticket) $("phrase").value = "";
     ticket = p?.ticket;
+    if (!p) $("line").textContent = "";
     if (p) {
       $("shell").textContent = review.shell + (admin ? "（管理员权限）" : "（普通权限）");
       $("line").textContent = p.line;
@@ -118,6 +153,9 @@ function render(data) {
         const row = document.createElement("div");
         const label = labels[t.kind];
         const failure = {
+          invalid_data:"数据格式异常，请重试",
+          worker_failed:"采集进程异常，请重试",
+          collection_failed:"采集失败，请检查本机系统服务",
           access_denied:"未获授权，请与机主核对权限",
           timeout:"已超时，请缩小查询范围",
           component_missing:"系统组件不可用",
@@ -158,7 +196,7 @@ async function act(action, args) {
     const response = await post(action, args);
     const data = await response.json();
     if (!data.ok && data.state.phase !== "idle") $("error").textContent = "操作未生效，请检查网络、会话状态或确认词。";
-    render(data);
+    render(data, action);
   } catch {
     ended = true;
     document.querySelector("main").hidden = true;
