@@ -39,6 +39,8 @@ enum Action {
     Pause,
     Resume,
     Review,
+    AllowAi,
+    DenyAi,
     Readonly,
     Cancel {
         id: usize,
@@ -222,7 +224,13 @@ impl Run {
             }
             Action::Pause => "pause".into(),
             Action::Resume => "resume".into(),
-            Action::Review => "review".into(),
+            Action::AllowAi
+                if state["status"]["managed"] == true && state["status"]["paused"] == false =>
+            {
+                "ALLOW AI".into()
+            }
+            Action::DenyAi if state["status"]["managed"] == true => "denyai".into(),
+            Action::Review if state["status"]["managed"] == false => "review".into(),
             Action::Readonly => "readonly".into(),
             Action::Cancel { id } => format!("cancel {id}"),
             Action::Deny { ticket } if pending["ticket"] == ticket => format!("deny {ticket}"),

@@ -129,6 +129,28 @@ with ExitStack() as cleanup:
         send("YES")
         page.click("#pair")
         page.wait_for_selector("#pause")
+    send("close")
+    page.wait_for_selector("#start")
+    page.select_option("#ip", "127.0.0.1")
+    page.click("#start")
+    page.wait_for_selector("#address")
+    client = start("session", page.inner_text("#address"))
+    page.wait_for_selector("#code")
+    assert client.stderr.readline().decode().strip().endswith(page.inner_text("#code"))
+    send("YES")
+    page.click("#pair")
+    page.wait_for_selector("#allowAi")
+    assert not page.is_visible("#review")
+    handle = json.loads(client.stdout.readline())["session"]
+    def allowed():
+        return json.loads(subprocess.check_output([exe, "ctl", handle, "status"]))["ai_allowed"]
+    assert not allowed()
+    page.click("#allowAi")
+    page.wait_for_selector("#denyAi")
+    assert allowed()
+    page.click("#denyAi")
+    page.wait_for_selector("#allowAi")
+    assert not allowed()
     page.close()
     assert host.wait(timeout=6) == 0
     client.wait(timeout=9)

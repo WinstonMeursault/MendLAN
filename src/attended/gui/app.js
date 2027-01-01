@@ -122,7 +122,10 @@ function render(data, action) {
     tip.textContent = t("已连接 ", "Connected to ") + peer + t("，剩余 ", ", time left ") + Math.floor(seconds / 60) + t(" 分 ", " min ") + seconds % 60 + t(" 秒", " sec");
     $("pause").textContent = paused ? t("恢复只读诊断", "Resume read-only diagnosis") : t("暂停协助", "Pause session");
     $("pause").onclick = () => act(paused ? "resume" : "pause");
-    $("review").hidden = paused;
+    $("review").hidden = paused || status.managed;
+    $("ai").hidden = !status.managed || paused;
+    $("aiInfo").hidden = $("allowAi").hidden = status.ai_allowed;
+    $("denyAi").hidden = !status.ai_allowed;
     $("review").textContent = review.enabled ? t("撤销审批并停止命令", "Revoke review and stop commands") : t("开启逐条审批", "Enable per-command review");
     $("review").onclick = () => act(review.enabled ? "readonly" : "review");
     const grant = status.log_request;
@@ -131,11 +134,14 @@ function render(data, action) {
       t("当前任务　", "Current tasks  ") + running.map(task => "#" + task.id + " " + labels[task.kind]).join(" / ") : t("等待维修端请求", "Waiting for a request");
     $("access").textContent = paused ? t("已暂停，命令审批已关闭", "Paused, command review disabled") :
       (review.enabled ? t("诊断可用，命令逐条审批", "Diagnostics allowed, commands require review") : t("仅允许只读诊断", "Read-only diagnostics")) + "\n" + (grant ? t("日志正文等待核对", "Log text pending review") : t("日志正文须逐页授权", "Each page of log text requires approval"));
-    if (data.ok && ["pause","resume","review","readonly","deny","approve","log_decision","cancel"].includes(action)) record(action);
+    if (status.managed && !paused) $("access").textContent = status.ai_allowed ?
+      t("只读诊断，已授权 AI 访问", "Read-only diagnostics, AI access granted") :
+      t("只读诊断，未授权 AI 访问", "Read-only diagnostics, AI access off");
+    if (data.ok && ["allow_ai","deny_ai","pause","resume","review","readonly","deny","approve","log_decision","cancel"].includes(action)) record(action);
     if (!recent.length) record("pair");
     $("activity").replaceChildren(...recent.map(([time, action]) => {
       const item = document.createElement("li");
-      const name = {pair:t("配对成功", "Paired"),pause:t("请求暂停", "Pause requested"),resume:t("请求恢复", "Resume requested"),review:t("请求开启审批", "Review requested"),readonly:t("请求撤权", "Revocation requested"),deny:t("拒绝命令", "Command declined"),approve:t("提交命令确认", "Command confirmation sent"),log_decision:t("提交正文决定", "Log decision sent"),cancel:t("请求停止任务", "Task stop requested")}[action];
+      const name = {allow_ai:t("请求允许 AI 访问","AI approval requested"),deny_ai:t("请求撤销 AI 访问","AI revocation requested"),pair:t("配对成功", "Paired"),pause:t("请求暂停", "Pause requested"),resume:t("请求恢复", "Resume requested"),review:t("请求开启审批", "Review requested"),readonly:t("请求撤权", "Revocation requested"),deny:t("拒绝命令", "Command declined"),approve:t("提交命令确认", "Command confirmation sent"),log_decision:t("提交正文决定", "Log decision sent"),cancel:t("请求停止任务", "Task stop requested")}[action];
       item.textContent = time + "　" + name;
       return item;
     }));
@@ -244,6 +250,8 @@ $("copy").onclick = async () => {
     setTimeout(() => $("copy").textContent = t("复制连接命令", "Copy join command"), 1800);
   } catch { $("error").textContent = t("请手动复制连接地址。", "Copy the address manually."); }
 };
+$("allowAi").onclick = () => act("allow_ai");
+$("denyAi").onclick = () => act("deny_ai");
 $("stop").onclick = () => act("stop");
 $("pair").onclick = () => act("pair", {code:$("code").textContent});
 $("deny").onclick = () => act("deny", {ticket});

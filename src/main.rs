@@ -53,6 +53,8 @@ enum Action {
     },
     /// Maintain a foreground read-only operator session for local tools
     Session { address: SocketAddr },
+    /// Serve read-only diagnostic MCP tools on stdio for one session
+    Mcp { session: String },
     /// Use an existing session from the same OS account
     Ctl {
         session: String,
@@ -211,9 +213,10 @@ fn main() -> io::Result<()> {
             minutes,
             announce,
         } => attended::host(address, Duration::from_secs(minutes * 60), announce)?,
+        Action::Mcp { session } => attended::mcp::run(&session)?,
         Action::Session { address } => attended::manager::open(address)?,
         Action::Ctl { session, operation } => {
-            println!("{}", attended::manager::call(&session, operation)?)
+            println!("{}", attended::manager::call(&session, operation, false)?)
         }
         Action::Join { address, save } => attended::join(address, save.as_deref())?,
         Action::Maintain {

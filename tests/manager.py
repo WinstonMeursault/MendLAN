@@ -34,13 +34,39 @@ def wait_for(check):
     raise AssertionError("state timeout")
 
 
+def rpc(proc, method, params):
+    send(proc, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+    response = json.loads(proc.stdout.readline())
+    assert response["jsonrpc"] == "2.0" and response["id"] == 1
+    return response
+
+
+def initialize(client):
+    proc = start("mcp", handle)
+    assert "error" in rpc(proc, "tools/list", {})
+    params = {"protocolVersion": "2025-11-25", "clientInfo": {"name": client, "version": "1"}, "capabilities": {}}
+    assert "tools" in rpc(proc, "initialize", params)["result"]["capabilities"]
+    send(proc, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+    tools = rpc(proc, "tools/list", {})["result"]["tools"]
+    assert {x["name"] for x in tools} == {"mendlan_" + k for k in
+        ["status", "checkup", "inspect", "logs", "task", "cancel", "cancel_checkup", "close"]}
+    return proc
+
+
+def tool(name, **args):
+    result = rpc(client, "tools/call", {"name":"mendlan_" + name, "arguments":args})["result"]
+    return json.loads(result["content"][0]["text"])
+
+
 with ExitStack() as cleanup:
     owner = start("host", "127.0.0.1:0")
     address = owner.stderr.readline().split()[2].decode()
     manager = start("session", address)
     code = manager.stderr.readline()
     assert code.startswith(b"Compare BOTH") and any(line == code for line in owner.stderr)
+    import threading
     for p in (owner, manager):
+        threading.Thread(target=p.stderr.read, daemon=True).start()
         send(p, "YES")
     handle = json.loads(manager.stdout.readline())["session"]
     assert len(handle) == 32 and not ctl("status")["paused"]
@@ -58,7 +84,42 @@ with ExitStack() as cleanup:
     send(owner, "resume")
     wait_for(lambda: not ctl("status")["paused"])
     assert ctl("task", task)["reason"] == "not_found"
-    assert ctl("close")["event"] == "closed"
+    client = initialize("client-one")
+    assert tool("status")["reason"] == "owner_ai_approval_required"
+    for name, args in [("exec", {}), ("logs", {"messages": True}), ("logs", {"limit": 21}),
+                        ("task", {"id": 0}), ("inspect", {"topic": "hardware", "path": "secret"}),
+                        ("status", {"action": "close"})]:
+        assert "error" in rpc(client, "tools/call", {"name":"mendlan_" + name, "arguments":args})
+    send(owner, "ALLOW AI")
+    wait_for(lambda: ctl("status")["ai_allowed"])
+    # Cancelled workers can still occupy a slot while the OS reaps them.
+    def hardware_started():
+        global task
+        result = tool("inspect", topic="hardware")
+        if result.get("reason") == "busy":
+            return False
+        task = result["id"]
+        return True
+    wait_for(hardware_started)
+    client.kill()
+    client.wait(timeout=4)
+    client = initialize("client-two")
+    wait_for(lambda: tool("task", id=task)["event"] == "completed")
+    assert tool("task", id=task)["result"]["memory_bytes"]
+    log = tool("logs", hours=1, limit=1)["id"]
+    wait_for(lambda: tool("task", id=log)["event"] == "completed")
+    assert "message" not in json.dumps(tool("task", id=log)["result"]["events"])
+    send(owner, "denyai")
+    wait_for(lambda: not ctl("status")["ai_allowed"])
+    assert tool("task", id=task)["reason"] == "owner_ai_approval_required"
+    assert ctl("task", str(task))["reason"] == "not_found"
+    send(owner, "ALLOW AI")
+    wait_for(lambda: ctl("status")["ai_allowed"])
+    assert tool("task", id=task)["reason"] == "not_found"
+    assert tool("close")["event"] == "closed"
+    assert tool("status")["reason"] == "session_unavailable"
+    client.stdin.close()
+    assert client.wait(timeout=5) == 0
     assert manager.wait(timeout=8) == owner.wait(timeout=8) == 0
     assert subprocess.run([exe, "ctl", handle, "status"], capture_output=True).returncode != 0
 print("Separate tool processes, pause, cancellation, result expiry and close passed")
