@@ -151,14 +151,55 @@ fn cpu_identity_uses_only_model_fields() {
     assert_eq!(cpu_name("processor : 0"), std::env::consts::ARCH);
 }
 
+pub(super) fn inventory(_: &Probe, data: &mut Value) {
+    if let Ok(cpu) = fs::read_to_string("/proc/cpuinfo") {
+        let mut cores = std::collections::BTreeSet::new();
+        let mut logical = 0;
+        let mut complete = true;
+        for block in cpu
+            .split("\n\n")
+            .filter(|s| field(s, "processor", ':').is_some())
+        {
+            logical += 1;
+            if let (Some(package), Some(core)) = (
+                field(block, "physical id", ':'),
+                field(block, "core id", ':'),
+            ) {
+                cores.insert((package, core));
+            } else {
+                complete = false;
+            }
+        }
+        if logical > 0 {
+            data["logical_processors"] = json!(logical);
+        }
+        if complete && !cores.is_empty() {
+            data["physical_cores"] = json!(cores.len());
+        }
+    }
+    if let Ok(raw) = fs::read_to_string("/sys/module/nvidia/version")
+        && let Some(v) = super::super::hardware::driver_version(&raw)
+    {
+        data["gpu_driver_versions"] = json!([v]);
+    }
+}
+
 pub(super) fn system_info(_: &Probe) -> io::Result<Value> {
     let boot = field(&fs::read_to_string("/proc/stat")?, "btime", ' ')
         .and_then(|v| v.parse().ok())
         .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok());
     let fw = fs::read_to_string("/sys/class/dmi/id/bios_version").unwrap_or_default();
-    Ok(
-        json!({"build":version(&fs::read_to_string("/proc/sys/kernel/osrelease")?),"boot_utc":boot.map(utc),"firmware":version(&fw)}),
-    )
+    let mut data = json!({"build":version(&fs::read_to_string("/proc/sys/kernel/osrelease")?),"boot_utc":boot.map(utc),"firmware":version(&fw)});
+    if std::path::Path::new("/sys/firmware/efi").is_dir() {
+        data["uefi"] = json!(true);
+    }
+    if let Ok(date) = fs::read_to_string("/sys/class/dmi/id/bios_date")
+        && let [m, d, y] = date.trim().split('/').collect::<Vec<_>>().as_slice()
+        && let Some(date) = super::super::hardware::date(&format!("{y}-{m}-{d}"))
+    {
+        data["firmware_date"] = json!(date);
+    }
+    Ok(data)
 }
 
 fn number(path: &std::path::Path) -> Option<i64> {

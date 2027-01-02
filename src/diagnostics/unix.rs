@@ -155,6 +155,7 @@ pub(super) fn inspect(
             let system = platform::system(&p)?;
             let mut data = json!(Hardware::new(Some(&system), &[]));
             data.as_object_mut().unwrap().remove("drivers");
+            platform::inventory(&p, &mut data);
             data
         }
         Topic::Drivers => {

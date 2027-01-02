@@ -50,3 +50,30 @@ fn storage_health_keeps_zero_unknown_and_per_disk_warnings_distinct() {
     );
     assert!(clean["guidance"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn hardware_reports_retain_specs_without_module_or_adapter_identifiers() {
+    let r = report(
+        "hardware",
+        json!({"memory_slots":4,"memory_modules_installed":2,
+        "memory_modules":[{"bytes":8589934592u64,"speed":5600,"smbios_type":34,"form_factor":12,"locator":"PRIVATE"},{"speed":0,"smbios_type":-1}],
+        "logical_processors":16,"physical_cores":8,"gpu_driver_versions":["32.0.15.7283","PRIVATE123","192.168.1.1"],
+        "gpu":[{"model":"NVIDIA GeForce RTX 5080","version":"PRIVATE"}]}),
+    );
+    let d = &r["data"];
+    assert_eq!(d["memory_slots"], 4);
+    assert_eq!(d["memory_modules_installed"], 2);
+    assert_eq!(d["memory_modules"][0]["speed"], 5600);
+    assert_eq!(d["memory_modules"][0]["smbios_type"], 34);
+    assert!(d["memory_modules"][1]["speed"].is_null());
+    assert_eq!(d["physical_cores"], 8);
+    assert_eq!(d["logical_processors"], 16);
+    assert_eq!(d["gpu_driver_versions"], json!(["32.0.15.7283"]));
+    assert_eq!(d["gpu"][0], "NVIDIA GeForce RTX 5080");
+    let s = report("system", json!({"firmware_date":"2025-12-31","uefi":true}));
+    assert_eq!(s["data"]["firmware_date"], "2025-12-31");
+    assert_eq!(s["data"]["uefi"], true);
+    assert!(
+        report("system", json!({"firmware_date":"2025-02-30"}))["data"]["firmware_date"].is_null()
+    );
+}

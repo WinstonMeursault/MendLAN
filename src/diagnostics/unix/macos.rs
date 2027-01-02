@@ -171,6 +171,20 @@ fn kernel_time_and_message() {
     assert_eq!(event.message, "测试");
 }
 
+pub(super) fn inventory(p: &Probe, data: &mut Value) {
+    for (key, name) in [
+        ("physical_cores", "hw.physicalcpu"),
+        ("logical_processors", "hw.logicalcpu"),
+    ] {
+        if let Ok(n) = p.read("/usr/sbin/sysctl", &["-n", name])
+            && let Ok(count) = n.parse::<u32>()
+            && count > 0
+        {
+            data[key] = json!(count);
+        }
+    }
+}
+
 pub(super) fn system_info(p: &Probe) -> io::Result<Value> {
     let boot = p.read("/usr/sbin/sysctl", &["-n", "kern.boottime"])?;
     let sec = boot

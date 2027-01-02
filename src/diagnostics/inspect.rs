@@ -159,6 +159,18 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
         let until = deadline.min(Instant::now() + Duration::from_secs(9));
         attach_health(&mut data, query("health", until));
     }
+    if matches!(topic, Topic::System) {
+        use windows_sys::Win32::System::SystemInformation::{
+            FirmwareTypeBios, FirmwareTypeUefi, GetFirmwareType,
+        };
+        let mut mode = 0;
+        // SAFETY: the call writes one FIRMWARE_TYPE to this stack variable.
+        if unsafe { GetFirmwareType(&mut mode) } != 0
+            && (mode == FirmwareTypeUefi || mode == FirmwareTypeBios)
+        {
+            data["uefi"] = json!(mode == FirmwareTypeUefi);
+        }
+    }
     // Product fields can contain user-assigned labels. Never forward unknown text.
     fn filter(v: &mut Value, key: &str) {
         match v {
@@ -176,6 +188,7 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
                 let value = match key {
                     "issue" | "issues" | "class" | "health" => Some(s.as_str()),
                     "version" | "build" | "firmware" | "baseboard" => version(s),
+                    "firmware_date" => super::hardware::date(s),
                     "time_utc" | "boot_utc" => {
                         OffsetDateTime::parse(s, &Rfc3339).ok().map(|_| s.as_str())
                     }
@@ -187,6 +200,13 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
         }
     }
     filter(&mut data, "");
+    if let Some(gpus) = data["gpu"].as_array() {
+        let versions: Vec<_> = gpus
+            .iter()
+            .filter_map(|gpu| super::hardware::driver_version(gpu["version"].as_str()?))
+            .collect();
+        data["gpu_driver_versions"] = json!(versions);
+    }
     Ok(data)
 }
 

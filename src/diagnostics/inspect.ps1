@@ -10,20 +10,39 @@ try {
             $r.version = $os.Version
             $r.build = $os.BuildNumber
             $r.boot_utc = $os.LastBootUpTime.ToUniversalTime().ToString('o')
-            try { $r.firmware = (Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion }
+            try {
+                $bios = Get-CimInstance Win32_BIOS | Select-Object -First 1
+                $r.firmware = $bios.SMBIOSBIOSVersion
+                if ($bios.ReleaseDate -is [DateTime]) { $r.firmware_date = $bios.ReleaseDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) }
+            }
             catch { $issues += 'firmware_unavailable' }
         }
         'hardware' {
             $r.memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
             try { $r.baseboard = (Get-CimInstance Win32_BaseBoard | Select-Object -First 1).Product }
             catch { $issues += 'baseboard_unavailable' }
-            $r.cpu = @(Get-CimInstance Win32_Processor | Select-Object -First 4 -ExpandProperty Name)
+            $processors = @(Get-CimInstance Win32_Processor)
+            $r.cpu = @($processors | Select-Object -First 4 -ExpandProperty Name)
+            foreach ($field in 'NumberOfCores','NumberOfLogicalProcessors') {
+                if ($processors.Count -and !@($processors | Where-Object { $_.$field -le 0 }).Count) {
+                    $name = if ($field -eq 'NumberOfCores') { 'physical_cores' } else { 'logical_processors' }
+                    $r[$name] = [int]($processors | Measure-Object $field -Sum).Sum
+                }
+            }
             try {
                 $r.gpu = @(Get-CimInstance Win32_VideoController | Select-Object -First 8 @{n='model';e={$_.Name}}, @{n='version';e={$_.DriverVersion}})
             } catch { $issues += 'gpu_unavailable' }
             try {
-                $r.memory_modules = @(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 16 @{n='bytes';e={$_.Capacity}}, @{n='speed';e={$_.ConfiguredClockSpeed}})
+                $modules = @(Get-CimInstance Win32_PhysicalMemory)
+                $r.memory_modules = @($modules | Select-Object -First 16 @{n='bytes';e={$_.Capacity}}, @{n='speed';e={if ($_.ConfiguredClockSpeed -gt 0) { $_.ConfiguredClockSpeed }}}, @{n='smbios_type';e={if ($_.SMBIOSMemoryType -gt 2) { $_.SMBIOSMemoryType }}}, @{n='form_factor';e={if ($_.FormFactor -gt 0) { $_.FormFactor }}})
+                if ($modules.Count) { $r.memory_modules_installed = $modules.Count } else { $issues += 'modules_unavailable' }
+                if ($modules.Count -gt 16) { $issues += 'modules_limit' }
             } catch { $issues += 'modules_unavailable' }
+            try {
+                $slots = (Get-CimInstance Win32_PhysicalMemoryArray | Where-Object { $_.Use -eq 3 } | Measure-Object MemoryDevices -Sum).Sum
+                if ($slots -gt 0 -and $slots -ge $modules.Count) { $r.memory_slots = [int]$slots }
+                else { $issues += 'slots_unavailable' }
+            } catch { $issues += 'slots_unavailable' }
         }
         'drivers' {
             $classes = 'DISPLAY','NET','MEDIA','HDC','SCSIADAPTER','DISKDRIVE','BLUETOOTH','USB'

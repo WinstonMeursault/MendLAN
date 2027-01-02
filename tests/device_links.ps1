@@ -12,6 +12,12 @@ function Get-StorageReliabilityCounter($PhysicalDisk) {
 }
 function Get-CimInstance($ClassName,$Namespace,$Filter,$OperationTimeoutSec) {
     switch ($ClassName) {
+        Win32_ComputerSystem { [pscustomobject]@{TotalPhysicalMemory=16000000000} }
+        Win32_BaseBoard { [pscustomobject]@{Product='Board'} }
+        Win32_Processor { [pscustomobject]@{Name='Intel CPU';NumberOfCores=8;NumberOfLogicalProcessors=16} }
+        Win32_PhysicalMemory { [pscustomobject]@{Capacity=16000000000;ConfiguredClockSpeed=5600;SMBIOSMemoryType=34;FormFactor=12;SerialNumber='secret'} }
+        Win32_PhysicalMemoryArray { [pscustomobject]@{MemoryDevices=2;Use=3} }
+        Win32_VideoController { [pscustomobject]@{Name='NVIDIA Graphics';DriverVersion='32.0.15.7000'} }
         Win32_DiskDrive {
             $fixture.reads++
             $key = if ($fixture.swap -and $fixture.reads -gt 1) { 'new' } else { 'secretA' }
@@ -72,3 +78,7 @@ if ($b.batteries[0].full_mwh -ne 70 -or $b.batteries[0].design_mwh -ne 100 -or $
 $fixture.duplicate=$true
 $b=Snapshot battery
 if ($null -ne $b.batteries[1].cycles -or $b.cycles.Count -ne 2 -or $b.issues -notcontains 'battery_links_partial') { throw 'ambiguous cycles' }
+
+$h=Snapshot hardware
+if ($h.physical_cores -ne 8 -or $h.logical_processors -ne 16 -or $h.memory_slots -ne 2 -or $h.memory_modules_installed -ne 1) { throw 'cpu and memory inventory' }
+if ($h.memory_modules[0].speed -ne 5600 -or $h.memory_modules[0].smbios_type -ne 34 -or $h.memory_modules[0].form_factor -ne 12) { throw 'module fields' }

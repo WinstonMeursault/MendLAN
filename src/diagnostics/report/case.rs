@@ -69,6 +69,10 @@ pub(crate) fn reason(s: &str) -> &str {
         | "no_data"
         | "smart_unavailable"
         | "smart_unsupported"
+        | "modules_unavailable"
+        | "modules_limit"
+        | "slots_unavailable"
+        | "firmware_unavailable"
         | "reliability_partial"
         | "health_unavailable"
         | "health_timeout"
@@ -160,8 +164,8 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                     .collect(),
             ),
             "coverage" | "query" | "hardware" => facts(v, depth + 1)?,
-            "events" | "findings" | "bugchecks" | "volumes" | "physical_disks" | "disks"
-            | "batteries" | "problems" | "partitions" => {
+            "memory_modules" | "events" | "findings" | "bugchecks" | "volumes"
+            | "physical_disks" | "disks" | "batteries" | "problems" | "partitions" => {
                 let rows = v.as_array().ok_or_else(invalid)?;
                 if rows.len() > 64 {
                     return Err(invalid());
@@ -233,7 +237,33 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 };
                 json!(ver)
             }
-            "nvme"
+            "gpu_driver_versions" if v.is_array() => Value::Array(
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .take(8)
+                    .filter_map(|v| {
+                        super::super::hardware::driver_version(v.as_str()?).map(|n| json!(n))
+                    })
+                    .collect(),
+            ),
+            "firmware_date" if v.as_str().and_then(super::super::hardware::date).is_some() => {
+                v.clone()
+            }
+            "memory_slots"
+            | "memory_modules_installed"
+            | "physical_cores"
+            | "logical_processors"
+            | "speed"
+                if v.as_u64().is_some_and(|n| (1..=65535).contains(&n)) =>
+            {
+                v.clone()
+            }
+            "smbios_type" | "form_factor" if v.as_u64().is_some_and(|n| (1..=255).contains(&n)) => {
+                v.clone()
+            }
+            "uefi"
+            | "nvme"
             | "truncated"
             | "bugchecks_truncated"
             | "timeline_truncated"

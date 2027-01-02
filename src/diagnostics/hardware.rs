@@ -11,6 +11,21 @@ pub(super) fn version(s: &str) -> Option<&str> {
     .then_some(s)
 }
 
+pub(super) fn driver_version(s: &str) -> Option<&str> {
+    let v = s.trim();
+    ((2..=4).contains(&v.split('.').count())
+        && v.split('.')
+            .all(|part| (1..=5).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+        && v.parse::<std::net::Ipv4Addr>().is_err())
+    .then_some(v)
+}
+
+pub(super) fn date(s: &str) -> Option<&str> {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    (s.len() == 10 && OffsetDateTime::parse(&format!("{s}T00:00:00Z"), &Rfc3339).is_ok())
+        .then_some(s)
+}
+
 pub(super) fn product(s: &str) -> Option<&str> {
     let s = s.trim();
     let vendor = [
