@@ -69,11 +69,19 @@ pub(crate) fn reason(s: &str) -> &str {
         | "no_data"
         | "smart_unavailable"
         | "smart_unsupported"
+        | "frequency_unavailable"
+        | "counters_unavailable"
+        | "modules_unavailable"
+        | "modules_limit"
+        | "slots_unavailable"
+        | "firmware_unavailable"
+        | "reliability_partial"
         | "health_unavailable"
         | "health_timeout"
         | "disk_links_partial"
         | "disk_links_unavailable"
         | "disk_topology_changed"
+        | "battery_status_unavailable"
         | "battery_links_partial"
         | "events_partial"
         | "events_limit"
@@ -159,8 +167,8 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                     .collect(),
             ),
             "coverage" | "query" | "hardware" => facts(v, depth + 1)?,
-            "events" | "findings" | "bugchecks" | "volumes" | "physical_disks" | "disks"
-            | "batteries" | "problems" | "partitions" => {
+            "memory_modules" | "events" | "findings" | "bugchecks" | "volumes"
+            | "physical_disks" | "disks" | "batteries" | "problems" | "partitions" => {
                 let rows = v.as_array().ok_or_else(invalid)?;
                 if rows.len() > 64 {
                     return Err(invalid());
@@ -232,7 +240,42 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 };
                 json!(ver)
             }
-            "truncated"
+            "gpu_driver_versions" if v.is_array() => Value::Array(
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .take(8)
+                    .filter_map(|v| {
+                        super::super::hardware::driver_version(v.as_str()?).map(|n| json!(n))
+                    })
+                    .collect(),
+            ),
+            "firmware_date" if v.as_str().and_then(super::super::hardware::date).is_some() => {
+                v.clone()
+            }
+            "memory_slots"
+            | "memory_modules_installed"
+            | "physical_cores"
+            | "logical_processors"
+            | "speed"
+                if v.as_u64().is_some_and(|n| (1..=65535).contains(&n)) =>
+            {
+                v.clone()
+            }
+            "smbios_type" | "form_factor" if v.as_u64().is_some_and(|n| (1..=255).contains(&n)) => {
+                v.clone()
+            }
+            "voltage_mv" if v.as_u64().is_some_and(|n| (1..=100000).contains(&n)) => v.clone(),
+            "battery_power_mw"
+                if v.as_i64()
+                    .is_some_and(|n| (-1000000..=1000000).contains(&n)) =>
+            {
+                v.clone()
+            }
+            "external_power"
+            | "uefi"
+            | "nvme"
+            | "truncated"
             | "bugchecks_truncated"
             | "timeline_truncated"
             | "has_more"
@@ -264,6 +307,42 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 v.clone()
             }
             "smart_predict_failure" if v.is_boolean() => v.clone(),
+            "wear_percent" | "critical_warning" if v.as_u64().is_some_and(|n| n <= 255) => {
+                v.clone()
+            }
+            "cpu_frequency_mhz" if v.as_u64().is_some_and(|n| (1..=20000).contains(&n)) => {
+                v.clone()
+            }
+            "gpu_provider"
+                if matches!(v.as_str(), Some("ioreg" | "amdgpu" | "nvidia-smi" | "none")) =>
+            {
+                v.clone()
+            }
+            "gpu_percent" if v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)) => v.clone(),
+            "vram_used_bytes" if v.is_u64() => v.clone(),
+            "gpu_power_w" if v.as_f64().is_some_and(|n| n >= 0.0) => v.clone(),
+            "fan_rpm" if v.is_array() => Value::Array(
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .take(16)
+                    .filter_map(|v| v.as_u64().filter(|n| *n <= 100000).map(Value::from))
+                    .collect(),
+            ),
+            "cpu_temp_c" | "gpu_temp_c" | "temperature_c"
+                if v.as_f64().is_some_and(|n| (-50.0..=150.0).contains(&n)) =>
+            {
+                v.clone()
+            }
+            "unsafe_shutdowns"
+            | "power_on_hours"
+            | "media_errors"
+            | "read_errors_uncorrected"
+            | "write_errors_uncorrected"
+                if v.is_u64() =>
+            {
+                v.clone()
+            }
             "count"
             | "id"
             | "level"
@@ -310,6 +389,9 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             _ => continue,
         };
         out[k] = value;
+    }
+    if out.get("battery_id").is_some() || data["topic"] == "battery" {
+        crate::diagnostics::inspect::battery_health(&mut out);
     }
     Ok(out)
 }

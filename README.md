@@ -49,6 +49,10 @@ For errors and more severe events use `logs --hours 6 --level ERROR`. Levels acc
 
 Use `host 192.168.1.25:49761 --minutes 30 --announce` instead of the browser on a headless computer. Both terminal users type `YES` after checking the code. The owner can type `pause`, `resume` or `close`. Local cancellation no longer waits for a complete network request. Wait for the task to stop before assuming cancellation has finished. Closing or refreshing the browser, or losing its heartbeat for about 15 seconds, ends browser control. Reconnecting requires fresh pairing.
 
+## Check hardware health
+
+Use `mendlan inspect disk` for storage wear and errors, `inspect hardware` for CPU and memory, `inspect battery` for battery health and power, and `inspect performance` for current sensor readings. See [platform limits and units](docs/API.md#read).
+
 ## Investigate an incident
 
 Replace the example with the reported local time and UTC offset. Run the first command on the affected computer. The second reads only a saved session or redacted checkup bundle.
@@ -123,6 +127,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.8.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.9.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).

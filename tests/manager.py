@@ -113,7 +113,17 @@ with ExitStack() as cleanup:
     client.wait(timeout=4)
     client = initialize("client-two")
     wait_for(lambda: tool("task", id=task)["event"] == "completed")
-    assert tool("task", id=task)["result"]["memory_bytes"]
+    hardware = tool("task", id=task)["result"]
+    assert hardware["memory_bytes"]
+    sensors = tool("inspect", topic="performance")["id"]
+    wait_for(lambda: tool("task", id=sensors)["event"] == "completed", 250)
+    performance = tool("task", id=sensors)["result"]
+    assert performance["gpu_provider"] in ("none", "ioreg", "amdgpu", "nvidia-smi")
+    selected = tool("report", ids=[task, sensors])["records"]
+    assert selected[1]["data"]["gpu_provider"] == performance["gpu_provider"]
+    for key in ("physical_cores", "logical_processors", "memory_modules", "gpu_driver_versions"):
+        if key in hardware:
+            assert selected[0]["data"][key] == hardware[key]
     log = tool("logs", hours=1, limit=1)["id"]
     wait_for(lambda: tool("task", id=log)["event"] == "completed")
     assert "message" not in json.dumps(tool("task", id=log)["result"]["events"])

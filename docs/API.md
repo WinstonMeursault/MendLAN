@@ -1,4 +1,4 @@
-# MendLAN v1.8.0 CLI and session API
+# MendLAN v1.9.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -115,13 +115,27 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `system` | Build and boot time. Firmware when available on Windows or Linux. |
 | `hardware` | Filtered CPU, GPU and memory. Windows may add GPU driver versions, board and memory modules. |
 | `drivers` | Windows problem codes (up to 24) and selected drivers (48). Unix counts loaded modules and lists up to 48 versions. |
-| `disk` | Capacity and free space. See Windows links below. Mac checks system volume SMART when available. Linux omits SMART. |
+| `disk` | Capacity and free space. See Windows links below. Mac checks system volume SMART when available. Linux reads available NVMe counters. |
 | `battery` | Charge, cycle count, design and full capacities where available. Compare the same battery and units only. |
 | `performance` | CPU, memory and disk snapshot. Mac disk sampling uses the first disk. |
 | `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. A seventeenth match sets `bugchecks_truncated` and `bugchecks_limit`. For truncated lists or older 16-row lists without the flag, `diff` returns a null total and delta with `bugchecks_incomplete`. Mac counts .panic files and Linux counts .crash files. No dump contents. |
 | `network` | Counts interfaces, private and link-local IPv4 addresses. Reports gateway and DNS configuration flags without addresses or external probes. Unix gateway checks cover IPv4 only. |
 
 Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
+
+### Hardware health readings in v1.9
+
+Use `mendlan inspect TOPIC`, the paired session, `ctl SESSION inspect TOPIC`, `mendlan_inspect` or a checkup. Update the host to collect these fields and the operator to retain them. Availability depends on hardware, drivers and permissions. Missing or null means unknown. Explicit zero is a reading. One snapshot cannot establish a fault or throttling.
+
+| Topic | Fields and limits |
+| --- | --- |
+| system | Windows and Linux may report `firmware_date` (YYYY-MM-DD) and `uefi`. Linux reports true only when EFI is visible. This does not establish Secure Boot status. |
+| hardware | `physical_cores`, `logical_processors`. Windows adds `memory_slots`, `memory_modules_installed` and up to 16 `memory_modules` with bytes, configured speed as reported by WMI, numeric smbios_type and form_factor codes. Firmware counts may include soldered memory. Windows and Linux NVIDIA may expose `gpu_driver_versions`. Do not pair versions to models by position. |
+| disk | Look in `disks[]` for nvme, temperature_c, power_on_hours and wear_percent (endurance consumed). Windows queries the first four storage objects for reliability including read_errors_uncorrected and write_errors_uncorrected. Linux uses kernel temperature readings and, when installed and permitted, `/usr/sbin/smartctl -A -j` for NVMe data including media_errors, unsafe_shutdowns and the critical_warning bitmask. Namespaces may share controller counters. reliability_partial denotes missing readings. Counters may be available even when SMART failure prediction is unsupported. macOS retains system volume SMART status. |
+| battery | `health_percent` is full divided by design capacity for one pack in matching units, without clipping at 100%. Look for voltage_mv, battery_power_mw (positive charging, negative discharging, estimated from voltage and current on Mac), and external_power when available. Use batteries[] on Windows and Linux and top-level fields on Mac. Battery power differs from total system consumption. |
+| performance | cpu_frequency_mhz uses Windows processor total or Linux CPU0. Linux can report the highest cpu_temp_c from recognized CPU drivers and up to 16 fan_rpm readings without inferring location. GPU readings use monitor providers and fields gpu_provider, gpu_percent, vram_used_bytes, gpu_temp_c and gpu_power_w. Sampling may wake a discrete GPU. Apple typically exposes utilization only. |
+
+Wear at 100% or higher, critical warnings, media errors or uncorrected errors prompt backup and review. Cumulative counters do not establish the cause of an incident. No automatic installation, elevation or device writes.
 
 ### Offline checkup bundle
 

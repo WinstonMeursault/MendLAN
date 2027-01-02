@@ -168,9 +168,13 @@ pub fn checked(data: &Value) -> io::Result<Value> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn base(s: &mut Sample, _deadline: Instant, stop: &dyn Fn() -> bool) -> io::Result<()> {
-    use super::inspect::{Topic, inspect};
-    let v = inspect(Topic::Performance, stop)?;
+fn base(s: &mut Sample, deadline: Instant, stop: &dyn Fn() -> bool) -> io::Result<()> {
+    // The sampling loop already reads the GPU once per slot.
+    use super::inspect::Topic;
+    #[cfg(windows)]
+    let v = super::inspect::windows(Topic::Performance, true, deadline, stop)?;
+    #[cfg(target_os = "linux")]
+    let v = super::unix::inspect(Topic::Performance, deadline, stop)?;
     s.cpu_percent = v["cpu_percent"]
         .as_f64()
         .filter(|n| (0.0..=100.0).contains(n))
@@ -235,6 +239,18 @@ fn base(s: &mut Sample, deadline: Instant, stop: &dyn Fn() -> bool) -> io::Resul
             .map(f64::from);
     }
     Ok(())
+}
+
+pub(super) fn gpu_snapshot(data: &mut Value, deadline: Instant, stop: &dyn Fn() -> bool) {
+    let gpu = Gpu::detect();
+    let mut sample = Sample::default();
+    gpu.read(&mut sample, deadline, stop);
+    data["gpu_provider"] = serde_json::json!(gpu.name());
+    data["gpu_percent"] = serde_json::json!(sample.gpu_percent);
+    data["vram_used_bytes"] = serde_json::json!(sample.vram_used_bytes);
+    data["gpu_temp_c"] =
+        serde_json::json!(sample.gpu_temp_c.filter(|v| (-50.0..=150.0).contains(v)));
+    data["gpu_power_w"] = serde_json::json!(sample.gpu_power_w);
 }
 
 enum Gpu {

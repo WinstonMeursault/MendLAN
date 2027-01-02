@@ -171,6 +171,20 @@ fn kernel_time_and_message() {
     assert_eq!(event.message, "测试");
 }
 
+pub(super) fn inventory(p: &Probe, data: &mut Value) {
+    for (key, name) in [
+        ("physical_cores", "hw.physicalcpu"),
+        ("logical_processors", "hw.logicalcpu"),
+    ] {
+        if let Ok(n) = p.read("/usr/sbin/sysctl", &["-n", name])
+            && let Ok(count) = n.parse::<u32>()
+            && count > 0
+        {
+            data[key] = json!(count);
+        }
+    }
+}
+
 pub(super) fn system_info(p: &Probe) -> io::Result<Value> {
     let boot = p.read("/usr/sbin/sysctl", &["-n", "kern.boottime"])?;
     let sec = boot
@@ -197,6 +211,27 @@ pub(super) fn disk(p: &Probe, data: &mut Value) {
     }
 }
 
+fn battery_power(mv: u64, current: &str) -> Option<i64> {
+    // ioreg may print a negative current as an unsigned two's-complement value.
+    let ma = current
+        .parse::<i64>()
+        .ok()
+        .or_else(|| current.parse::<u64>().ok().map(|n| n as i64))?;
+    if !(1..=100000).contains(&mv) || !(-100000..=100000).contains(&ma) {
+        return None;
+    }
+    let mw = mv as i64 * ma / 1000;
+    (mw.abs() <= 1_000_000).then_some(mw)
+}
+
+#[test]
+fn battery_direction_and_units() {
+    assert_eq!(battery_power(12000, "18446744073709550616"), Some(-12000));
+    assert_eq!(battery_power(12000, "-1000"), Some(-12000));
+    assert_eq!(battery_power(12000, "500"), Some(6000));
+    assert_eq!(battery_power(0, "500"), None);
+}
+
 pub(super) fn battery(p: &Probe) -> io::Result<Value> {
     let rows = p.read(
         "/usr/sbin/ioreg",
@@ -221,13 +256,31 @@ pub(super) fn battery(p: &Probe) -> io::Result<Value> {
                 .ok()
         })
     };
+    let field = |key: &str| {
+        rows.lines().find_map(|line| {
+            let (name, value) = line.split_once(" = ")?;
+            name.trim_end()
+                .ends_with(&format!("\"{key}\""))
+                .then(|| value.trim())
+        })
+    };
+    let voltage = field("Voltage")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| (1..=100000).contains(v));
+    let power = voltage
+        .and_then(|mv| battery_power(mv, field("InstantAmperage").or_else(|| field("Amperage"))?));
+    let external = match field("ExternalConnected") {
+        Some("Yes") => Some(true),
+        Some("No") => Some(false),
+        _ => None,
+    };
     let cycles = number("CycleCount");
     let charge = number("CurrentCapacity").filter(|v| *v <= 100);
     if cycles.is_none() && charge.is_none() {
         return Ok(Value::Null);
     }
     Ok(
-        json!({"battery_id":1,"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
+        json!({"voltage_mv":voltage,"battery_power_mw":power,"external_power":external,"battery_id":1,"cycles":cycles,"charge_percent":charge,"design_mah":number("DesignCapacity"),"full_mah":number("AppleRawMaxCapacity").or_else(||number("NominalChargeCapacity"))}),
     )
 }
 

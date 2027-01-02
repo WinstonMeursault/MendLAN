@@ -48,6 +48,23 @@ pub fn reason(e: &io::Error) -> &'static str {
     }
 }
 
+// Never combine the legacy parallel arrays or mix energy and charge units.
+pub(super) fn battery_health(row: &mut Value) {
+    for unit in ["mwh", "uwh", "mah", "uah"] {
+        if let (Some(design), Some(full)) = (
+            row[format!("design_{unit}")].as_u64(),
+            row[format!("full_{unit}")].as_u64(),
+        ) && design > 0
+            && full > 0
+            && design < u32::MAX as u64
+            && full < u32::MAX as u64
+        {
+            row["health_percent"] = json!((10000.0 * full as f64 / design as f64).round() / 100.0);
+            break;
+        }
+    }
+}
+
 pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(25);
     if cancel() {
@@ -70,7 +87,7 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
             .len();
         let mut network = json!({"private_ipv4_count":private,"link_local_ipv4_count":local,"interface_count":count});
         #[cfg(windows)]
-        match windows(topic, deadline, cancel) {
+        match windows(topic, false, deadline, cancel) {
             Ok(config) => {
                 for key in ["gateway_configured", "dns_configured"] {
                     network[key] = config[key].clone();
@@ -88,7 +105,7 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
         }
         #[cfg(windows)]
         {
-            windows(topic, deadline, cancel)?
+            windows(topic, false, deadline, cancel)?
         }
     };
     if cancel() {
@@ -99,6 +116,23 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     }
     if data.is_null() {
         data = json!({"issue":"no_data"});
+    }
+    if matches!(topic, Topic::Performance) {
+        #[cfg(target_os = "linux")]
+        super::unix::sensors(&mut data);
+        let until = deadline.min(Instant::now() + Duration::from_secs(2));
+        super::monitor::gpu_snapshot(&mut data, until, cancel);
+        if cancel() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
+    if matches!(topic, Topic::Battery) {
+        battery_health(&mut data);
+        if let Some(packs) = data.get_mut("batteries").and_then(Value::as_array_mut) {
+            for pack in packs {
+                battery_health(pack);
+            }
+        }
     }
     data["topic"] = json!(topic);
     data["platform"] = json!(std::env::consts::OS);
@@ -134,12 +168,18 @@ fn attach_health(data: &mut Value, health: io::Result<Value>) {
 }
 
 #[cfg(windows)]
-fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
+pub(super) fn windows(
+    topic: Topic,
+    sampling: bool,
+    deadline: Instant,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<Value> {
     use super::hardware::{product, version};
     let query = |name: &str, until| -> io::Result<Value> {
         let mut cmd = crate::privilege::powershell()?;
         cmd.arg(include_str!("inspect.ps1"))
-            .env("MENDLAN_TOPIC", name);
+            .env("MENDLAN_TOPIC", name)
+            .env("MENDLAN_MONITOR", if sampling { "1" } else { "0" });
         Ok(serde_json::from_slice(&super::capture(
             &mut cmd, until, cancel,
         )?)?)
@@ -159,6 +199,18 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
         let until = deadline.min(Instant::now() + Duration::from_secs(9));
         attach_health(&mut data, query("health", until));
     }
+    if matches!(topic, Topic::System) {
+        use windows_sys::Win32::System::SystemInformation::{
+            FirmwareTypeBios, FirmwareTypeUefi, GetFirmwareType,
+        };
+        let mut mode = 0;
+        // SAFETY: the call writes one FIRMWARE_TYPE to this stack variable.
+        if unsafe { GetFirmwareType(&mut mode) } != 0
+            && (mode == FirmwareTypeUefi || mode == FirmwareTypeBios)
+        {
+            data["uefi"] = json!(mode == FirmwareTypeUefi);
+        }
+    }
     // Product fields can contain user-assigned labels. Never forward unknown text.
     fn filter(v: &mut Value, key: &str) {
         match v {
@@ -176,6 +228,7 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
                 let value = match key {
                     "issue" | "issues" | "class" | "health" => Some(s.as_str()),
                     "version" | "build" | "firmware" | "baseboard" => version(s),
+                    "firmware_date" => super::hardware::date(s),
                     "time_utc" | "boot_utc" => {
                         OffsetDateTime::parse(s, &Rfc3339).ok().map(|_| s.as_str())
                     }
@@ -187,6 +240,13 @@ fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Re
         }
     }
     filter(&mut data, "");
+    if let Some(gpus) = data["gpu"].as_array() {
+        let versions: Vec<_> = gpus
+            .iter()
+            .filter_map(|gpu| super::hardware::driver_version(gpu["version"].as_str()?))
+            .collect();
+        data["gpu_driver_versions"] = json!(versions);
+    }
     Ok(data)
 }
 

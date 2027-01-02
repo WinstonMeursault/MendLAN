@@ -8,6 +8,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(target_os = "linux")]
+pub(super) use linux::sensors;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -155,6 +157,7 @@ pub(super) fn inspect(
             let system = platform::system(&p)?;
             let mut data = json!(Hardware::new(Some(&system), &[]));
             data.as_object_mut().unwrap().remove("drivers");
+            platform::inventory(&p, &mut data);
             data
         }
         Topic::Drivers => {

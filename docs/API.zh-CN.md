@@ -1,4 +1,4 @@
-# MendLAN v1.8.0 命令行与会话 API
+# MendLAN v1.9.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -115,13 +115,27 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `system` | 构建版本、启动时间。Windows / Linux 尝试读取固件版本。 |
 | `hardware` | 过滤后的 CPU、GPU、内存。Windows 另取可用的显卡驱动、主板和内存条信息。 |
 | `drivers` | Windows 设备问题代码最多 24 项，重点驱动最多 48 项。Unix 返回已加载模块统计及最多 48 条版本。 |
-| `disk` | 容量与可用空间。Windows 设备关联见下文。Mac 查询系统卷 SMART，Linux 不查询 SMART。 |
+| `disk` | 容量与可用空间。Windows 设备关联见下文。Mac 查询系统卷 SMART，Linux 尝试读取 NVMe 计数。 |
 | `battery` | 可用的电量、循环次数、设计及满充容量。仅比较同一电池且单位一致的数据。 |
 | `performance` | CPU、内存和磁盘快照。Mac 磁盘采样使用首盘。 |
 | `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。存在第 17 条时设置 `bugchecks_truncated` 并记录 `bugchecks_limit`。已截断或旧记录恰有 16 条且无标志时，`diff` 标记 `bugchecks_incomplete`，总数和差值为 `null`。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
 | `network` | 统计接口、私有与链路本地 IPv4 地址数量。检查默认网关和 DNS 配置，不返回地址，不发起外部探测。Unix 网关检查仅覆盖 IPv4。 |
 
 Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。
+
+### v1.9 硬件健康读数
+
+沿用 `mendlan inspect TOPIC`、配对会话、`ctl SESSION inspect TOPIC`、`mendlan_inspect` 和体检包。使用新版本主机采集，主控也应升级以保留字段。传感器视驱动、权限和设备而定。缺失或 null 表示未知，明确的 0 是读数。以下扩展不改变配对协议。不要根据单次快照判定故障或降频。
+
+| 主题 | 字段与限制 |
+| --- | --- |
+| system | Windows 和 Linux 可报告固件日期 `firmware_date`（YYYY-MM-DD）与 `uefi`。Linux 仅在可确认 EFI 时返回 true。这不表示安全启动已启用。 |
+| hardware | `physical_cores`、`logical_processors`。Windows 额外提供系统内存槽位 `memory_slots`、已装模块数 `memory_modules_installed`，以及最多 16 条 `memory_modules`，含 bytes、配置速度 speed（WMI 报告值）、smbios_type 和 form_factor 数字代码。固件计数可能包含板载内存。Windows 和 Linux NVIDIA 可用时提供 `gpu_driver_versions`，不得按数组位置与型号匹配。 |
+| disk | 查看 `disks[]` 的 nvme 标记、temperature_c、power_on_hours、wear_percent（已用寿命，非剩余量）。Windows 尝试前 4 个物理存储对象的 read_errors_uncorrected 和 write_errors_uncorrected。Linux 可读内核温度，并在已安装且有权限时用固定路径 `/usr/sbin/smartctl -A -j` 查询 NVMe，包括 media_errors、unsafe_shutdowns 和 critical_warning 位掩码。控制器计数可能由多个命名空间共享。reliability_partial 表示部分读数缺失。传统 SMART 故障预测不可用不排除独立计数可读。macOS 保留系统卷 SMART 状态。 |
+| battery | 同一电池、同一单位的满充容量除以设计容量得到 `health_percent`，不强制截为 100%。另有 voltage_mv、battery_power_mw（充电为正，放电为负，Mac 由电压和电流估算）、可用的 external_power。Windows 和 Linux 查看 batteries[]，Mac 查看顶层。不要混用多块电池或把电池功率当作整机功耗。 |
+| performance | Windows 处理器总计或 Linux CPU0 的 cpu_frequency_mhz。Linux 可提供指定 CPU 驱动的最高 cpu_temp_c 和最多 16 个 fan_rpm，不能假定风扇位置。GPU 沿用 monitor 的 gpu_provider、gpu_percent、vram_used_bytes、gpu_temp_c、gpu_power_w。采集可能唤醒独显，Apple 通常仅有利用率。 |
+
+磨损达到 100%、严重警告、介质或不可纠正错误会触发备份与复核建议。累计值不代表本次故障原因。MendLAN 不自动安装驱动、提权或写入设备。
 
 ### 离线体检包
 

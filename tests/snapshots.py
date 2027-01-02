@@ -16,10 +16,23 @@ for topic in ["system", "hardware", "drivers", "disk", "battery", "performance",
     assert result["platform"] in ("macos", "windows", "linux") and result["collected_utc"]
     if topic == "hardware":
         assert result["memory_bytes"] > 0 and result["cpu"]
+        for k in ("physical_cores", "logical_processors", "memory_slots", "memory_modules_installed"):
+            if k in result:
+                assert result[k] > 0
+    if topic == "battery":
+        for pack in result.get("batteries", [result]):
+            if pack.get("battery_power_mw") is not None:
+                assert -1_000_000 <= pack["battery_power_mw"] <= 1_000_000
+            if "health_percent" in pack:
+                assert pack["health_percent"] > 0
     if topic == "disk":
         assert result.get("volumes") or result.get("system_volume_bytes", 0) > 0
     if topic == "performance":
         assert result.get("available_memory_bytes") or result.get("used_memory_bytes_approx")
+        assert result["gpu_provider"] in ("none", "nvidia-smi", "ioreg", "amdgpu")
+        assert result["gpu_percent"] is None or 0 <= result["gpu_percent"] <= 100
+        for key in ("gpu_temp_c", "cpu_temp_c"):
+            assert result.get(key) is None or -50 <= result[key] <= 150
     if topic == "system":
         assert result["boot_utc"] and result["build"]
     for key in ["serial", "username", "hostname", "path", "message", "instance_id"]:
