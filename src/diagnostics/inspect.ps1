@@ -187,6 +187,9 @@ try {
                     $issues = @($issues | Where-Object { $_ -ne 'BatteryStaticData_unavailable' })
                 }
             }
+            $status = @()
+            try { $status = @(Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus) }
+            catch { $issues += 'battery_status_unavailable' }
             $keys = @($sources.Values | ForEach-Object { foreach ($entry in $_) { $entry.InstanceName } } | Where-Object { $_ } | Sort-Object -Unique)
             $r.batteries = @()
             $partial = $keys.Count -ne $b.Count
@@ -202,6 +205,17 @@ try {
                 $charges = @($b | Where-Object { $_.PNPDeviceID -and ($_.PNPDeviceID + '_0') -eq $key })
                 if ($charges.Count -eq 1) { $item.charge_percent = $charges[0].EstimatedChargeRemaining }
                 else { $partial = $true }
+                $matched = @($status | Where-Object { $_.InstanceName -eq $key })
+                if ($matched.Count -eq 1) {
+                    $state = $matched[0]
+                    if ($null -ne $state.PowerOnline) { $item.external_power = [bool]$state.PowerOnline }
+                    if ($state.Voltage -gt 0 -and $state.Voltage -le 100000) { $item.voltage_mv = $state.Voltage }
+                    if ($state.Charging -and !$state.Discharging -and $null -ne $state.ChargeRate -and $state.ChargeRate -ge 0 -and $state.ChargeRate -le 1000000) {
+                        $item.battery_power_mw = [int]$state.ChargeRate
+                    } elseif ($state.Discharging -and !$state.Charging -and $null -ne $state.DischargeRate -and $state.DischargeRate -ge 0 -and $state.DischargeRate -le 1000000) {
+                        $item.battery_power_mw = -([int]$state.DischargeRate)
+                    }
+                }
                 $r.batteries += $item
             }
             if ($partial -or $keys.Count -gt 8) { $issues += 'battery_links_partial' }

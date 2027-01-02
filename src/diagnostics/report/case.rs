@@ -79,6 +79,7 @@ pub(crate) fn reason(s: &str) -> &str {
         | "disk_links_partial"
         | "disk_links_unavailable"
         | "disk_topology_changed"
+        | "battery_status_unavailable"
         | "battery_links_partial"
         | "events_partial"
         | "events_limit"
@@ -262,7 +263,15 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             "smbios_type" | "form_factor" if v.as_u64().is_some_and(|n| (1..=255).contains(&n)) => {
                 v.clone()
             }
-            "uefi"
+            "voltage_mv" if v.as_u64().is_some_and(|n| (1..=100000).contains(&n)) => v.clone(),
+            "battery_power_mw"
+                if v.as_i64()
+                    .is_some_and(|n| (-1000000..=1000000).contains(&n)) =>
+            {
+                v.clone()
+            }
+            "external_power"
+            | "uefi"
             | "nvme"
             | "truncated"
             | "bugchecks_truncated"
@@ -357,6 +366,9 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             _ => continue,
         };
         out[k] = value;
+    }
+    if out.get("battery_id").is_some() || data["topic"] == "battery" {
+        crate::diagnostics::inspect::battery_health(&mut out);
     }
     Ok(out)
 }

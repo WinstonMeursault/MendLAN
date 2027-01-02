@@ -39,6 +39,10 @@ function Get-CimInstance($ClassName,$Namespace,$Filter,$OperationTimeoutSec) {
             [pscustomobject]@{EstimatedChargeRemaining=80;PNPDeviceID='hiddenA'}
             [pscustomobject]@{EstimatedChargeRemaining=90;PNPDeviceID='hiddenB'}
         }
+        BatteryStatus {
+            [pscustomobject]@{InstanceName='hiddenB_0';PowerOnline=$false;Voltage=11000;Discharging=$true;DischargeRate=14000}
+            [pscustomobject]@{InstanceName='hiddenA_0';PowerOnline=$true;Charging=$true;ChargeRate=4294967295}
+        }
         BatteryStaticData {
             [pscustomobject]@{InstanceName='hiddenB_0';DesignedCapacity=200}
             [pscustomobject]@{InstanceName='hiddenA_0';DesignedCapacity=100}
@@ -75,6 +79,7 @@ if ($d.physical_disks -or $d.disks[0].disk_id -or $d.issues -notcontains 'disk_t
 $fixture.swap=$false
 $b=Snapshot battery
 if ($b.batteries[0].full_mwh -ne 70 -or $b.batteries[0].design_mwh -ne 100 -or $null -ne $b.batteries[0].cycles -or $b.batteries[1].cycles -ne 21 -or $b.batteries[1].charge_percent -ne 90) { throw "multi battery $($b | ConvertTo-Json -Depth 5)" }
+if ($b.batteries[1].battery_power_mw -ne -14000 -or $null -ne $b.batteries[0].battery_power_mw -or !$b.batteries[0].external_power) { throw 'battery power mapping' }
 $fixture.duplicate=$true
 $b=Snapshot battery
 if ($null -ne $b.batteries[1].cycles -or $b.cycles.Count -ne 2 -or $b.issues -notcontains 'battery_links_partial') { throw 'ambiguous cycles' }

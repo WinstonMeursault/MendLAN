@@ -77,3 +77,24 @@ fn hardware_reports_retain_specs_without_module_or_adapter_identifiers() {
         report("system", json!({"firmware_date":"2025-02-30"}))["data"]["firmware_date"].is_null()
     );
 }
+
+#[test]
+fn battery_health_is_recomputed_per_pack_with_matching_units() {
+    let r = report(
+        "battery",
+        json!({"batteries":[
+            {"battery_id":1,"design_mwh":50000,"full_mwh":40000,"health_percent":99,"battery_power_mw":-12345,"voltage_mv":12400,"external_power":false},
+            {"battery_id":2,"design_uah":3000,"full_uwh":2500,"health_percent":42,"battery_power_mw":4294967295u64},
+            {"battery_id":3,"design_mah":4000,"full_mah":4040,"battery_power_mw":0},
+            {"battery_id":4,"design_mwh":0,"full_mwh":33000}
+        ]}),
+    );
+    let b = &r["data"]["batteries"];
+    assert_eq!(b[0]["health_percent"], 80.0);
+    assert_eq!(b[0]["battery_power_mw"], -12345);
+    assert_eq!(b[0]["external_power"], false);
+    assert!(b[1]["health_percent"].is_null() && b[1]["battery_power_mw"].is_null());
+    assert_eq!(b[2]["health_percent"], 101.0);
+    assert_eq!(b[2]["battery_power_mw"], 0);
+    assert!(b[3]["health_percent"].is_null());
+}

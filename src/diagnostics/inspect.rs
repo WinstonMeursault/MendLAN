@@ -48,6 +48,23 @@ pub fn reason(e: &io::Error) -> &'static str {
     }
 }
 
+// Never combine the legacy parallel arrays or mix energy and charge units.
+pub(super) fn battery_health(row: &mut Value) {
+    for unit in ["mwh", "uwh", "mah", "uah"] {
+        if let (Some(design), Some(full)) = (
+            row[format!("design_{unit}")].as_u64(),
+            row[format!("full_{unit}")].as_u64(),
+        ) && design > 0
+            && full > 0
+            && design < u32::MAX as u64
+            && full < u32::MAX as u64
+        {
+            row["health_percent"] = json!((10000.0 * full as f64 / design as f64).round() / 100.0);
+            break;
+        }
+    }
+}
+
 pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(25);
     if cancel() {
@@ -99,6 +116,14 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     }
     if data.is_null() {
         data = json!({"issue":"no_data"});
+    }
+    if matches!(topic, Topic::Battery) {
+        battery_health(&mut data);
+        if let Some(packs) = data["batteries"].as_array_mut() {
+            for pack in packs {
+                battery_health(pack);
+            }
+        }
     }
     data["topic"] = json!(topic);
     data["platform"] = json!(std::env::consts::OS);

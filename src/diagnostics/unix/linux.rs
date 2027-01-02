@@ -339,8 +339,26 @@ pub(super) fn battery(_: &Probe) -> io::Result<Value> {
                 .parse::<u64>()
                 .ok()
         };
+        let voltage = n("voltage_now")
+            .map(|n| n / 1000)
+            .filter(|n| (1..=100000).contains(n));
+        let power = n("power_now")
+            .map(|n| n / 1000)
+            .or_else(|| {
+                n("current_now")?
+                    .checked_mul(voltage?)
+                    .map(|n| n / 1_000_000)
+            })
+            .filter(|n| *n <= 1_000_000);
+        let state = fs::read_to_string(path.join("status")).unwrap_or_default();
+        let signed = match state.trim() {
+            "Charging" => power.map(|v| v as i64),
+            "Discharging" => power.map(|v| -(v as i64)),
+            _ if power == Some(0) => Some(0),
+            _ => None,
+        };
         batteries.push(
-            json!({"battery_id":batteries.len()+1,"charge_percent":n("capacity"),"cycles":n("cycle_count"),
+            json!({"battery_power_mw":signed,"voltage_mv":voltage,"battery_id":batteries.len()+1,"charge_percent":n("capacity"),"cycles":n("cycle_count"),
             "design_uwh":n("energy_full_design"),"full_uwh":n("energy_full"),
             "design_uah":n("charge_full_design"),"full_uah":n("charge_full")}),
         );
