@@ -85,6 +85,8 @@ pub(crate) fn reason(s: &str) -> &str {
         | "battery_links_partial"
         | "events_partial"
         | "events_limit"
+        | "crash_files_limit"
+        | "dump_metadata_unavailable"
         | "bugchecks_limit"
         | "events_unavailable"
         | "events_access_denied"
@@ -167,7 +169,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                     .collect(),
             ),
             "coverage" | "query" | "hardware" => facts(v, depth + 1)?,
-            "memory_modules" | "events" | "findings" | "bugchecks" | "volumes"
+            "memory_modules" | "events" | "findings" | "bugchecks" | "crash_files" | "volumes"
             | "physical_disks" | "disks" | "batteries" | "problems" | "partitions" => {
                 let rows = v.as_array().ok_or_else(invalid)?;
                 if rows.len() > 64 {
@@ -231,7 +233,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 _ => json!("other"),
             },
             "file_type" if v.is_string() => match v.as_str().unwrap() {
-                "panic" | "crash" => v.clone(),
+                "panic" | "crash" | "minidump" | "memory_dump" => v.clone(),
                 _ => json!("other"),
             },
             "build" | "firmware" | "os_version" | "version" if v.is_string() => {

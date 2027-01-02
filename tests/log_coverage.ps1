@@ -57,3 +57,19 @@ foreach ($total in 15,16,17) {
     if ($data.bugchecks_truncated -ne ($total -gt 16)) { throw "Wrong BugCheck truncation at $total" }
     if (($data.issues -contains 'bugchecks_limit') -ne ($total -gt 16)) { throw "Wrong BugCheck issue at $total" }
 }
+
+# Retain only the newest 16 modification times plus MEMORY.DMP, even without WER.
+function Get-WinEvent($FilterHashtable, $MaxEvents) { throw 'unavailable' }
+function Test-Path($LiteralPath,$PathType) { $true }
+function Get-ChildItem($LiteralPath,[switch]$File,$Filter) {
+    17..1 | ForEach-Object {
+        [pscustomobject]@{LastWriteTimeUtc=$stamp.ToUniversalTime().AddMinutes(-$_);Name='SECRET.dmp'}
+    }
+}
+function Get-Item($LiteralPath) { [pscustomobject]@{LastWriteTimeUtc=$stamp.ToUniversalTime()} }
+$raw = & "$PSScriptRoot/../src/diagnostics/inspect.ps1"
+$data = $raw | ConvertFrom-Json
+if ($raw -match 'SECRET' -or $data.minidump_count -ne 17 -or $data.crash_files.Count -ne 17) { throw 'Bad dump metadata' }
+if ($data.issues -notcontains 'crash_files_limit' -or $data.issues -notcontains 'events_unavailable') { throw 'Missing limits' }
+if ($data.crash_files[0].time_utc -ne $stamp.ToUniversalTime().AddMinutes(-1).ToString('o')) { throw 'Newest file lost' }
+if ($data.crash_files[16].file_type -ne 'memory_dump') { throw 'Missing memory dump' }

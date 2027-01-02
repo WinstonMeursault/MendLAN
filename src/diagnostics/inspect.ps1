@@ -262,11 +262,30 @@ try {
                 if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $r.bugchecks = @(); $r.bugchecks_truncated = $false }
                 else { $issues += 'events_unavailable' }
             }
+            $r.crash_files = @()
             try {
                 $dir = Join-Path $env:SystemRoot 'Minidump'
-                $r.minidump_count = 0
-                if (Test-Path -LiteralPath $dir) { $r.minidump_count = (Get-ChildItem -LiteralPath $dir -File -Filter '*.dmp' | Measure-Object).Count }
-                $r.memory_dump_present = Test-Path -LiteralPath (Join-Path $env:SystemRoot 'MEMORY.DMP') -PathType Leaf
+                $count = 0
+                $times = @()
+                if (Test-Path -LiteralPath $dir) {
+                    Get-ChildItem -LiteralPath $dir -File -Filter '*.dmp' | ForEach-Object {
+                        $count++
+                        $times += $_.LastWriteTimeUtc
+                        if ($times.Count -gt 16) { $times = @($times | Sort-Object -Descending | Select-Object -First 16) }
+                    }
+                }
+                $r.minidump_count = $count
+                if ($count -gt 16) { $issues += 'crash_files_limit' }
+                $r.crash_files = @($times | Sort-Object -Descending | ForEach-Object {
+                    @{time_utc=$_.ToString('o');file_type='minidump'}
+                })
+            } catch { $issues += 'dump_metadata_unavailable' }
+            try {
+                $dump = Join-Path $env:SystemRoot 'MEMORY.DMP'
+                $r.memory_dump_present = Test-Path -LiteralPath $dump -PathType Leaf
+                if ($r.memory_dump_present) {
+                    $r.crash_files += @{time_utc=(Get-Item -LiteralPath $dump).LastWriteTimeUtc.ToString('o');file_type='memory_dump'}
+                }
             } catch { $issues += 'dump_metadata_unavailable' }
         }
     }

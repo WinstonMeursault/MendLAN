@@ -175,3 +175,31 @@ fn offline_findings_and_partial_tasks_keep_provenance() {
     assert_eq!(item["offset_ms"], -1000);
     assert_eq!(item["task"], 2);
 }
+
+#[test]
+fn crash_files_are_independent_of_events_and_use_only_validated_metadata() {
+    let rows = [row(
+        1,
+        "crash",
+        json!({"topic":"crash","bugchecks":[],
+        "crash_files":[{"time_utc":AT,"file_type":"minidump","untrusted":"SECRET"},
+        {"time_utc":"2026-01-01T00:16:00Z","file_type":"memory_dump"},
+        {"time_utc":"2026-01-01T00:30:00Z","file_type":"panic"}],
+        "issues":["crash_files_limit"],"latest_modified_utc":AT}),
+    )];
+    let result = summary(&rows);
+    assert_eq!(result["observations"], 2);
+    assert_eq!(result["timeline"][0]["category"], "crash_file");
+    assert_eq!(result["timeline"][1]["file_type"], "memory_dump");
+    assert_eq!(result["coverage"][0]["issues"][0], "crash_files_limit");
+    assert!(!result.to_string().contains("SECRET"));
+    let mut sensitive = rows;
+    sensitive[0]["result"]["crash_files"][0]["path"] = json!("SECRET");
+    assert!(!run(&sensitive, "summary", AT, "15").status.success());
+    let legacy = summary(&[row(
+        1,
+        "crash",
+        json!({"topic":"crash","latest_modified_utc":AT}),
+    )]);
+    assert_eq!(legacy["timeline"][0]["latest_only"], true);
+}
