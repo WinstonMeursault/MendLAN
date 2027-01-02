@@ -142,7 +142,32 @@ pub(crate) fn assess(kind: &str, r: &Value) -> Vec<Value> {
             }
         }
         "network" => {
-            if r["gateway_configured"] == false {
+            if r["ipv4_count"] == 0 && r["ipv6_count"] == 0 {
+                add(
+                    "未发现非回环主机地址",
+                    "网络接口可能未连接或仍在获取地址",
+                    "检查网线或热点连接，等待地址分配后复查。",
+                );
+            } else if let (Some(v4), Some(v6)) =
+                (r["ipv4_count"].as_u64(), r["ipv6_count"].as_u64())
+                && r["link_local_ipv4_count"] == v4
+                && r["link_local_ipv6_count"] == v6
+            {
+                add(
+                    "仅发现链路本地地址",
+                    "通信范围可能局限于同一链路",
+                    "确认是否预期使用本地链路，再核对 DHCP、IPv6 路由通告或静态配置。",
+                );
+            }
+            let missing_gateway = if r.get("ipv4_count").is_some()
+                || r.get("ipv4_gateway_configured").is_some()
+                || r.get("ipv6_gateway_configured").is_some()
+            {
+                r["ipv4_gateway_configured"] == false && r["ipv6_gateway_configured"] == false
+            } else {
+                r["gateway_configured"] == false
+            };
+            if missing_gateway {
                 add(
                     "未发现默认网关",
                     "当前配置可能仅支持本地网络",
@@ -177,6 +202,15 @@ pub(crate) fn assess(kind: &str, r: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn network_respects_partial_and_ipv6_only_snapshots() {
+        for v6 in [json!(true), Value::Null] {
+            assert!(assess("network",&json!({"gateway_configured":false,"ipv4_gateway_configured":false,"ipv6_gateway_configured":v6,"ipv4_count":0,"ipv6_count":1,"link_local_ipv6_count":0})).is_empty());
+        }
+        assert_eq!(assess("network",&json!({"ipv4_count":1,"link_local_ipv4_count":1,"ipv6_count":0,"link_local_ipv6_count":0})).len(),1);
+        assert!(assess("network",&json!({"ipv4_count":2,"link_local_ipv4_count":1,"ipv6_count":0,"link_local_ipv6_count":0})).is_empty());
+    }
+
     #[test]
     fn symptom_evidence_and_negative_controls() {
         for (kind, value) in [

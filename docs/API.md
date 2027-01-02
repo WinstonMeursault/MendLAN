@@ -1,4 +1,4 @@
-# MendLAN v1.10.0 CLI and session API
+# MendLAN v1.11.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -119,9 +119,18 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `battery` | Charge, cycle count, design and full capacities where available. Compare the same battery and units only. |
 | `performance` | CPU, memory and disk snapshot. Mac disk sampling uses the first disk. |
 | `crash` | Windows checks up to 16 WER bugchecks in 720 hours plus dump metadata. A seventeenth match sets `bugchecks_truncated` and `bugchecks_limit`. For truncated lists or older 16-row lists without the flag, `diff` returns a null total and delta with `bugchecks_incomplete`. Mac counts .panic files and Linux counts .crash files. No dump contents. |
-| `network` | Counts interfaces, private and link-local IPv4 addresses. Reports gateway and DNS configuration flags without addresses or external probes. Unix gateway checks cover IPv4 only. |
+| `network` | Counts interfaces and addresses and checks gateway and DNS configuration separately for IPv4 and IPv6. No address values or probes. |
 
 Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
+
+### Network configuration in v1.11
+
+Use `mendlan inspect network` locally. In a session use `inspect network` or `checkup network` to include drivers. MCP clients can call `mendlan_inspect` with `{"topic":"network"}`.
+
+- `interface_count` counts distinct interface names seen by the OS, including loopback. `ipv4_count` and `ipv6_count` count address entries excluding loopback, unspecified, multicast and IPv4 limited broadcast. `private_ipv4_count`, `link_local_ipv4_count` and `link_local_ipv6_count` are subsets. Virtual adapters can contribute. Names, addresses and MACs are omitted.
+- `ipv4_gateway_configured` and `ipv6_gateway_configured` check Windows adapter gateway settings or Unix default routes. The older `gateway_configured` covers either family on Windows and only IPv4 on Unix. Prefer the family flags. Linux uses the visible /proc route tables.
+- `ipv4_dns_configured` and `ipv6_dns_configured` describe resolver address families. `dns_configured` covers either family. Local stubs count. A configured resolver does not prove DNS works or indicate which record types it can resolve.
+- Check `issues` for `gateway_unavailable`, `ipv6_gateway_unavailable` or `dns_unavailable`. Missing values are unknown. `diff` compares counts and flags when present on both sides. Reports flag missing host addresses or link-local-only configurations. No external traffic is sent to verify connectivity.
 
 ### Crash evidence in v1.10
 

@@ -229,8 +229,23 @@ try {
         }
         'network' {
             $configs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True')
-            $r.gateway_configured = [bool]($configs | Where-Object { $_.DefaultIPGateway })
-            $r.dns_configured = [bool]($configs | Where-Object { $_.DNSServerSearchOrder })
+            foreach ($kind in 'gateway','dns') {
+                $property = if ($kind -eq 'gateway') { 'DefaultIPGateway' } else { 'DNSServerSearchOrder' }
+                $v4 = $false
+                $v6 = $false
+                foreach ($config in $configs) {
+                    foreach ($value in $config.$property) {
+                        $ip = $null
+                        if (![ipaddress]::TryParse($value, [ref]$ip)) { continue }
+                        if ($ip.Equals([ipaddress]::Any) -or $ip.Equals([ipaddress]::IPv6Any)) { continue }
+                        if ($ip.AddressFamily -eq 'InterNetwork') { $v4 = $true }
+                        elseif (!$ip.IsIPv6Multicast) { $v6 = $true }
+                    }
+                }
+                $r["ipv4_${kind}_configured"] = $v4
+                $r["ipv6_${kind}_configured"] = $v6
+                $r["${kind}_configured"] = $v4 -or $v6
+            }
         }
         'performance' {
             $os = Get-CimInstance Win32_OperatingSystem

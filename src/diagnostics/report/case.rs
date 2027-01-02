@@ -97,6 +97,7 @@ pub(crate) fn reason(s: &str) -> &str {
         | "no_visible_kernel_events"
         | "warning_level_unavailable"
         | "gateway_unavailable"
+        | "ipv6_gateway_unavailable"
         | "dns_unavailable"
         | "directory_unavailable" => s,
         _ => "other_limit",
@@ -284,6 +285,10 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             | "system"
             | "memory_dump_present"
             | "gateway_configured"
+            | "ipv4_gateway_configured"
+            | "ipv6_gateway_configured"
+            | "ipv4_dns_configured"
+            | "ipv6_dns_configured"
             | "dns_configured"
                 if v.is_boolean() =>
             {
@@ -345,6 +350,16 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             {
                 v.clone()
             }
+            "ipv4_count"
+            | "ipv6_count"
+            | "link_local_ipv6_count"
+            | "private_ipv4_count"
+            | "link_local_ipv4_count"
+            | "interface_count"
+                if v.is_u64() =>
+            {
+                v.clone()
+            }
             "count"
             | "id"
             | "level"
@@ -379,9 +394,6 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             | "full_uwh"
             | "design_uah"
             | "full_uah"
-            | "private_ipv4_count"
-            | "link_local_ipv4_count"
-            | "interface_count"
             | "minidump_count"
             | "code"
                 if v.is_number() =>

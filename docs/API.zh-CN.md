@@ -1,4 +1,4 @@
-# MendLAN v1.10.0 命令行与会话 API
+# MendLAN v1.11.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -119,9 +119,18 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `battery` | 可用的电量、循环次数、设计及满充容量。仅比较同一电池且单位一致的数据。 |
 | `performance` | CPU、内存和磁盘快照。Mac 磁盘采样使用首盘。 |
 | `crash` | Windows 检查最近 720 小时最多 16 条 WER 错误检查和转储概况。存在第 17 条时设置 `bugchecks_truncated` 并记录 `bugchecks_limit`。已截断或旧记录恰有 16 条且无标志时，`diff` 标记 `bugchecks_incomplete`，总数和差值为 `null`。Mac 统计 .panic 文件，Linux 统计 .crash 文件。不读取转储内容。 |
-| `network` | 统计接口、私有与链路本地 IPv4 地址数量。检查默认网关和 DNS 配置，不返回地址，不发起外部探测。Unix 网关检查仅覆盖 IPv4。 |
+| `network` | 统计接口和地址数量，分别检查 IPv4 和 IPv6 的网关与 DNS 配置。不返回地址，不发起外部探测。 |
 
 Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。
+
+### v1.11 网络配置
+
+本机运行 `mendlan inspect network`。会话内使用 `inspect network`，或用 `checkup network` 加查驱动。MCP 调用 `mendlan_inspect` 时传入 `{"topic":"network"}`。
+
+- `interface_count` 按系统枚举的接口名去重，包含回环接口。`ipv4_count` 和 `ipv6_count` 统计地址条目，排除回环、未指定、多播和 IPv4 受限广播地址。`private_ipv4_count`、`link_local_ipv4_count`、`link_local_ipv6_count` 是其中的子集。可能包含虚拟网卡。结果不含接口名、IP 或 MAC 地址。
+- `ipv4_gateway_configured` 和 `ipv6_gateway_configured` 分别检查 Windows 网卡的网关设置或 Unix 默认路由。旧字段 `gateway_configured` 在 Windows 覆盖两种地址族，在 Unix 仅覆盖 IPv4。优先使用分项标志。Linux 以 /proc 中可见的路由表为准。
+- `ipv4_dns_configured` 和 `ipv6_dns_configured` 表示解析器地址所属的协议族。`dns_configured` 汇总两者。本地 DNS 代理也计入配置，不能据此确定解析是否成功或支持哪些记录类型。
+- 检查 `issues` 中的 `gateway_unavailable`、`ipv6_gateway_unavailable` 和 `dns_unavailable`。缺失表示未知。`diff` 在两侧均有数据时比较计数和配置标志。报告会提示未发现主机地址或只有链路本地地址的情况。不会发起外部流量验证连通性。
 
 ### v1.10 崩溃分析
 
