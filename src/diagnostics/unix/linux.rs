@@ -440,3 +440,52 @@ pub(super) fn performance(p: &Probe) -> io::Result<Value> {
         json!({"cpu_percent":cpu,"disk_bytes_per_second":rate,"total_memory_bytes":kb("MemTotal"),"available_memory_bytes":kb("MemAvailable")}),
     )
 }
+
+// Only known CPU drivers qualify. A generic ACPI zone may measure the chassis.
+pub(in crate::diagnostics) fn sensors(data: &mut Value) {
+    if let Some(khz) = number(std::path::Path::new(
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+    ))
+    .filter(|v| (1000..=20_000_000).contains(v))
+    {
+        data["cpu_frequency_mhz"] = json!(khz / 1000);
+    }
+    let mut fans = Vec::new();
+    let mut hottest = None;
+    for entry in fs::read_dir("/sys/class/hwmon")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(32)
+    {
+        let dir = entry.path();
+        let driver = fs::read_to_string(dir.join("name")).unwrap_or_default();
+        let cpu = matches!(
+            driver.trim(),
+            "coretemp" | "k10temp" | "zenpower" | "cpu_thermal"
+        );
+        for sensor in fs::read_dir(&dir).into_iter().flatten().flatten().take(256) {
+            let name = sensor.file_name();
+            let name = name.to_string_lossy();
+            let Some(stem) = name.strip_suffix("_input") else {
+                continue;
+            };
+            if cpu
+                && stem.starts_with("temp")
+                && let Some(value) =
+                    number(&sensor.path()).filter(|n| (-50000..=150000).contains(n))
+            {
+                hottest = hottest.max(Some(value));
+            } else if fans.len() < 16
+                && stem.starts_with("fan")
+                && let Some(rpm) = number(&sensor.path()).filter(|n| (0..=100000).contains(n))
+            {
+                fans.push(rpm);
+            }
+        }
+    }
+    data["cpu_temp_c"] = json!(hottest.map(|t| t as f64 / 1000.0));
+    if !fans.is_empty() {
+        data["fan_rpm"] = json!(fans);
+    }
+}

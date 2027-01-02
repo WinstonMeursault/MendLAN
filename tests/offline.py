@@ -24,7 +24,14 @@ with tempfile.TemporaryDirectory() as folder:
     for key in ["message", "command", "stdout", "stderr", "path", "serial", "serial_number", "hostname", "username"]:
         assert ('"' + key + '"').encode() not in raw.lower()
     summary = run("report", path, "--format", "summary")
-    assert len(json.loads(summary.stdout)["records"]) == 9
+    records = json.loads(summary.stdout)["records"]
+    assert len(records) == 9
+    for original, imported in zip(rows, records):
+        if original["event"] == "completed":
+            for key in ("physical_cores", "memory_modules", "disks", "batteries",
+                        "health_percent", "battery_power_mw", "gpu_provider", "gpu_percent"):
+                if key in original["result"]:
+                    assert imported["data"][key] == original["result"][key], key
     assert "维修报告" in run("report", "-", data=raw).stdout.decode()
     for bad in [raw[:-1], raw.split(b"\n", 1)[1], raw.replace(b'"bundle_version":1', b'"bundle_version":9'),
                 raw.replace(b'"result":', b'"path":"../oops","result":', 1), b"x" * (8*1024*1024+1)]:

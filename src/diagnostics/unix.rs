@@ -8,6 +8,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(target_os = "linux")]
+pub(super) use linux::sensors;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

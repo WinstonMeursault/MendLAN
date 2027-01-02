@@ -87,7 +87,7 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
             .len();
         let mut network = json!({"private_ipv4_count":private,"link_local_ipv4_count":local,"interface_count":count});
         #[cfg(windows)]
-        match windows(topic, deadline, cancel) {
+        match windows(topic, false, deadline, cancel) {
             Ok(config) => {
                 for key in ["gateway_configured", "dns_configured"] {
                     network[key] = config[key].clone();
@@ -105,7 +105,7 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
         }
         #[cfg(windows)]
         {
-            windows(topic, deadline, cancel)?
+            windows(topic, false, deadline, cancel)?
         }
     };
     if cancel() {
@@ -117,9 +117,18 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     if data.is_null() {
         data = json!({"issue":"no_data"});
     }
+    if matches!(topic, Topic::Performance) {
+        #[cfg(target_os = "linux")]
+        super::unix::sensors(&mut data);
+        let until = deadline.min(Instant::now() + Duration::from_secs(2));
+        super::monitor::gpu_snapshot(&mut data, until, cancel);
+        if cancel() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
     if matches!(topic, Topic::Battery) {
         battery_health(&mut data);
-        if let Some(packs) = data["batteries"].as_array_mut() {
+        if let Some(packs) = data.get_mut("batteries").and_then(Value::as_array_mut) {
             for pack in packs {
                 battery_health(pack);
             }
@@ -159,12 +168,18 @@ fn attach_health(data: &mut Value, health: io::Result<Value>) {
 }
 
 #[cfg(windows)]
-fn windows(topic: Topic, deadline: Instant, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
+pub(super) fn windows(
+    topic: Topic,
+    sampling: bool,
+    deadline: Instant,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<Value> {
     use super::hardware::{product, version};
     let query = |name: &str, until| -> io::Result<Value> {
         let mut cmd = crate::privilege::powershell()?;
         cmd.arg(include_str!("inspect.ps1"))
-            .env("MENDLAN_TOPIC", name);
+            .env("MENDLAN_TOPIC", name)
+            .env("MENDLAN_MONITOR", if sampling { "1" } else { "0" });
         Ok(serde_json::from_slice(&super::capture(
             &mut cmd, until, cancel,
         )?)?)

@@ -69,6 +69,8 @@ pub(crate) fn reason(s: &str) -> &str {
         | "no_data"
         | "smart_unavailable"
         | "smart_unsupported"
+        | "frequency_unavailable"
+        | "counters_unavailable"
         | "modules_unavailable"
         | "modules_limit"
         | "slots_unavailable"
@@ -308,7 +310,28 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             "wear_percent" | "critical_warning" if v.as_u64().is_some_and(|n| n <= 255) => {
                 v.clone()
             }
-            "temperature_c" if v.as_f64().is_some_and(|n| (-50.0..=150.0).contains(&n)) => {
+            "cpu_frequency_mhz" if v.as_u64().is_some_and(|n| (1..=20000).contains(&n)) => {
+                v.clone()
+            }
+            "gpu_provider"
+                if matches!(v.as_str(), Some("ioreg" | "amdgpu" | "nvidia-smi" | "none")) =>
+            {
+                v.clone()
+            }
+            "gpu_percent" if v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)) => v.clone(),
+            "vram_used_bytes" if v.is_u64() => v.clone(),
+            "gpu_power_w" if v.as_f64().is_some_and(|n| n >= 0.0) => v.clone(),
+            "fan_rpm" if v.is_array() => Value::Array(
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .take(16)
+                    .filter_map(|v| v.as_u64().filter(|n| *n <= 100000).map(Value::from))
+                    .collect(),
+            ),
+            "cpu_temp_c" | "gpu_temp_c" | "temperature_c"
+                if v.as_f64().is_some_and(|n| (-50.0..=150.0).contains(&n)) =>
+            {
                 v.clone()
             }
             "unsafe_shutdowns"

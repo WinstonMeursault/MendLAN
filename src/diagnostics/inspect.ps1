@@ -233,6 +233,11 @@ try {
                 $r.cpu_percent = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
                 $r.disk_bytes_per_second = (Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'").DiskBytesPersec
             } catch { $issues += 'counters_unavailable' }
+            if ($env:MENDLAN_MONITOR -eq '1') { break }
+            try {
+                $mhz = (Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -OperationTimeoutSec 2).ProcessorFrequency
+                if ($mhz -gt 0 -and $mhz -le 20000) { $r.cpu_frequency_mhz = $mhz }
+            } catch { $issues += 'frequency_unavailable' }
         }
         'crash' {
             $end = Get-Date

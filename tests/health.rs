@@ -98,3 +98,34 @@ fn battery_health_is_recomputed_per_pack_with_matching_units() {
     assert_eq!(b[2]["battery_power_mw"], 0);
     assert!(b[3]["health_percent"].is_null());
 }
+
+#[test]
+fn sensor_units_and_limits_survive_redaction() {
+    let r = report(
+        "performance",
+        json!({"cpu_frequency_mhz":3200,"cpu_temp_c":70.5,
+    "fan_rpm":[2200,0,-1,999999,"PRIVATE"],"gpu_provider":"nvidia-smi","gpu_percent":0,
+    "gpu_temp_c":67,"gpu_power_w":120.5,"vram_used_bytes":1024}),
+    );
+    let d = &r["data"];
+    assert_eq!(d["fan_rpm"], json!([2200, 0]));
+    assert_eq!(d["cpu_frequency_mhz"], 3200);
+    assert_eq!(d["cpu_temp_c"], 70.5);
+    assert_eq!(d["gpu_power_w"], 120.5);
+    assert_eq!(d["gpu_percent"], 0);
+    assert_eq!(d["vram_used_bytes"], 1024);
+    assert_eq!(d["gpu_provider"], "nvidia-smi");
+    let r = report(
+        "performance",
+        json!({"gpu_provider":"PRIVATE","gpu_percent":120,"cpu_temp_c":-273,"cpu_frequency_mhz":0,"gpu_power_w":-1}),
+    );
+    for k in [
+        "gpu_provider",
+        "gpu_percent",
+        "cpu_temp_c",
+        "cpu_frequency_mhz",
+        "gpu_power_w",
+    ] {
+        assert!(r["data"][k].is_null());
+    }
+}
