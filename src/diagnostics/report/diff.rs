@@ -1,24 +1,21 @@
 //! 脱敏体检包与会话记录的维修前后对比模块。仅处理经 `case::parse` 校验的白名单数据。
 mod logs;
 
+use super::case::read_case_file;
 use super::{
     Format,
     case::{self, CaseRecord, ParsedCase},
-    invalid, utc,
+    utc,
 };
 use crate::diagnostics::hardware;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    io::{self, Read},
+    io,
     path::Path,
 };
 use time::OffsetDateTime;
-
-/// 单文件大小上限：8 MiB，与 `report::convert` 保持一致。
-const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 10 个固定对比主题（按输出顺序排列）。
 const DIFF_TOPICS: [&str; 10] = [
@@ -440,47 +437,6 @@ pub(super) fn run(before: &Path, after: &Path, format: Format) -> io::Result<()>
     let after_case = read_case_file(after)?;
     let report = build_diff(&before_case, &after_case)?;
     emit(&report, format)
-}
-
-/// 严格校验并读取本地普通文件（禁止 `-`、目录、符号链接与超过 8 MiB 的文件）。
-/// 所有错误均返回固定安全描述文本，绝不回显路径或文件内容。
-fn read_case_file(path: &Path) -> io::Result<ParsedCase> {
-    if path == Path::new("-") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "stdin '-' is not supported for diff",
-        ));
-    }
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| io::Error::new(e.kind(), "failed to read input file"))?;
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular file",
-        ));
-    }
-    let file =
-        File::open(path).map_err(|e| io::Error::new(e.kind(), "failed to open input file"))?;
-    let open_meta = file
-        .metadata()
-        .map_err(|e| io::Error::new(e.kind(), "failed to read input file"))?;
-    if !open_meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular file",
-        ));
-    }
-    if open_meta.len() > MAX_FILE_BYTES as u64 {
-        return Err(invalid());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| io::Error::new(e.kind(), "failed to read input file"))?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(invalid());
-    }
-    case::parse(&bytes)
 }
 
 /// 核心纯逻辑对比函数。
@@ -2494,6 +2450,7 @@ fn render_issues_md(out: &mut String, issues: &IssuesDiff) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     const SESS_A: &str = "0123456789abcdef0123456789abcdef";
     const SESS_B: &str = "fedcba9876543210fedcba9876543210";

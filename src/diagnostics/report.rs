@@ -1,6 +1,7 @@
 //! Build both safe outputs from typed values. Never interpolate log text into either.
 mod case;
 mod diff;
+pub mod incident;
 pub mod offline;
 mod timeline;
 use super::{Event, Report, hardware::Hardware};

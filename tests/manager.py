@@ -51,7 +51,7 @@ def initialize(client):
     send(proc, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
     tools = rpc(proc, "tools/list", {})["result"]["tools"]
     assert {x["name"] for x in tools} == {"mendlan_" + k for k in
-        ["status", "checkup", "diagnose", "inspect", "monitor", "logs", "logs_next", "report", "diff", "task", "cancel", "cancel_checkup", "close"]}
+        ["status", "checkup", "diagnose", "inspect", "monitor", "logs", "logs_next", "report", "incident", "diff", "task", "cancel", "cancel_checkup", "close"]}
     return proc
 
 
@@ -90,6 +90,7 @@ with ExitStack() as cleanup:
     assert ctl("task", task)["reason"] == "not_found"
     client = initialize("client-one")
     assert tool("status")["reason"] == "owner_ai_approval_required"
+    assert tool("incident", at="2026-01-01T00:00:00Z", ids=[1])["reason"] == "owner_ai_approval_required"
     assert tool("report", ids=[1])["reason"] == "owner_ai_approval_required"
     assert tool("diff", before=[1], after=[2])["reason"] == "owner_ai_approval_required"
     for name, args in [("exec", {}), ("logs", {"messages": True}), ("logs", {"limit": 21}),
@@ -143,6 +144,11 @@ with ExitStack() as cleanup:
     assert diff == ctl("diff", "--before", str(task), "--after", str(other))
     assert diff["topics"]["hardware"]["status"] == "compared" and "same_session" in diff["warnings"]
     assert "next_cursor" not in json.dumps(report)
+    at = tool("task", id=sampled)["result"]["start_utc"]
+    incident = tool("incident", at=at, ids=ids)
+    assert incident == ctl("incident", "--at", at, "--ids", ",".join(map(str, ids)))
+    assert any(entry["task"] == sampled for entry in incident["timeline"])
+    assert "next_cursor" not in json.dumps(incident)
     send(owner, "denyai")
     wait_for(lambda: not ctl("status")["ai_allowed"])
     assert tool("task", id=task)["reason"] == "owner_ai_approval_required"
@@ -150,6 +156,7 @@ with ExitStack() as cleanup:
     send(owner, "ALLOW AI")
     wait_for(lambda: ctl("status")["ai_allowed"])
     assert tool("task", id=task)["reason"] == "not_found"
+    assert tool("incident", at=at, ids=ids)["reason"] == "not_found"
     assert tool("report", ids=ids)["reason"] == "not_found"
     assert tool("diff", before=[task], after=[other])["reason"] == "not_found"
     assert tool("close")["event"] == "closed"

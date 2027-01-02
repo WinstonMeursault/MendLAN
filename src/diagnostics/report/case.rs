@@ -26,6 +26,7 @@ pub(super) struct ParsedCase {
     pub(super) legacy_unverified: bool,
     pub(super) bundle: bool,
     pub(super) records: Vec<CaseRecord>,
+    pub(super) markers: Vec<super::timeline::Marker>,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +202,7 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                     | "Microsoft-Windows-Kernel-Power"
                     | "Microsoft-Windows-WHEA-Logger"
                     | "WHEA-Logger"
+                    | "Microsoft-Windows-WER-SystemErrorReporting"
                     | "WER"
                     | "EventLog"
                     | "Display"
@@ -310,6 +312,51 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
         out[k] = value;
     }
     Ok(out)
+}
+
+/// 单文件大小上限：8 MiB，与 `report::convert` 保持一致。
+pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+/// 严格校验并读取本地普通文件（禁止 `-`、目录、符号链接与超过 8 MiB 的文件）。
+/// 所有错误均返回固定安全描述文本，绝不回显路径或文件内容。
+pub(super) fn read_case_file(path: &std::path::Path) -> io::Result<ParsedCase> {
+    if path == std::path::Path::new("-") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "stdin '-' is not supported for this report",
+        ));
+    }
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| io::Error::new(e.kind(), "failed to read input file"))?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| io::Error::new(e.kind(), "failed to open input file"))?;
+    let open_meta = file
+        .metadata()
+        .map_err(|e| io::Error::new(e.kind(), "failed to read input file"))?;
+    if !open_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    if open_meta.len() > MAX_FILE_BYTES as u64 {
+        return Err(invalid());
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io::Error::new(e.kind(), "failed to read input file"))?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(invalid());
+    }
+    parse(&bytes)
 }
 
 pub(super) fn parse(bytes: &[u8]) -> io::Result<ParsedCase> {
@@ -466,6 +513,7 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<ParsedCase> {
         legacy_unverified,
         bundle,
         records,
+        markers,
     })
 }
 

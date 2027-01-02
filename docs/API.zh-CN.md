@@ -1,10 +1,10 @@
-# MendLAN v1.7.0 命令行与会话 API
+# MendLAN v1.8.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
 本文覆盖公开的程序入口、交互输入和 JSON 输出。本机网页的 HTTP 接口仅供机主界面内部使用。首次连接请看[快速上手](README.zh-CN.md)。
 
-[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results) / [MCP](#mcp) / [Monitor](#monitor)
+[语法](#syntax) / [配对](#pair) / [诊断](#read) / [日志](#logs) / [会话](#session) / [审批](#approve) / [文件](#files) / [结果](#results) / [MCP](#mcp) / [Monitor](#monitor) / [故障时间线](#incident)
 
 <a id="syntax"></a>
 
@@ -69,6 +69,7 @@ mendlan serve ADDRESS [--announce]
 mendlan connect ADDRESS [--hours H] [--format summary|markdown]
 mendlan report INPUT [--format summary|markdown]
 mendlan diff BEFORE AFTER [--format summary|markdown]
+mendlan incident --at TIME [--minutes M] [--input PATH] [--format summary|markdown]
 mendlan inspect TOPIC
 ```
 
@@ -342,6 +343,7 @@ mendlan ctl SESSION logs --around TIME [--minutes M] [FILTERS]
 FILTERS = [--level LEVEL] [--channel CHANNEL] [--source NAME] [--id N[,N...]] [--limit N]
 mendlan ctl SESSION logs-next ID
 mendlan ctl SESSION report IDS
+mendlan ctl SESSION incident --at TIME [--minutes M] --ids IDS
 mendlan ctl SESSION diff --before IDS --after IDS
 mendlan ctl SESSION task ID
 mendlan ctl SESSION cancel ID
@@ -381,6 +383,7 @@ mendlan mcp SESSION
 | `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
 | `logs-next ID` | `mendlan_logs_next` | `{"id":3}` |
 | `report IDS` | `mendlan_report` | `{"ids":[1,2,3]}` |
+| `incident --at TIME --ids IDS` | `mendlan_incident` | `{"at":"2026-12-30T21:30:00+08:00","minutes":15,"ids":[1,2,3]}` |
 | `diff --before IDS --after IDS` | `mendlan_diff` | `{"before":[1,2],"after":[4,5]}` |
 | `task ID` | `mendlan_task` | `{"id":1}` |
 | `cancel ID` | `mendlan_cancel` | `{"id":1}` |
@@ -418,3 +421,21 @@ mendlan report performance.json --format summary
 - `cpu_percent` 和 `gpu_percent` 为利用率百分比。`memory_used_bytes` 是总量减可用量，macOS 减空闲量，包含缓存。首盘以外的吞吐不计入 macOS 的 `disk_mb_per_second`，沿用 iostat 的 MB/s。Windows 和 Linux 使用系统磁盘计数器，按每秒一百万字节计。
 - `gpu_provider` 为 ioreg、nvidia-smi、amdgpu 或 none。macOS 读取可用的 GPU 利用率，不把共享内存当作独立显存。Windows 和 Linux 优先使用固定系统路径的 NVIDIA 工具读取 0 号 GPU。Linux 无此工具时尝试首个可用的 AMD GPU。`vram_used_bytes` 单位为字节，`gpu_temp_c` 为摄氏度，`gpu_power_w` 为瓦。AMD 集成显卡功耗可能包含 CPU。传感器不支持或不可读时不推测。
 - Markdown 每格为一个间隔，每行独立缩放，× 表示缺测，◆ 表示该格有已记录事件。JSON 摘要的 `performance_timeline` 在本地报告顶层或会话监控记录中。查看 metrics 的 min、max、peak_utc 和 missing。峰值时间为首次达到最高读数的采样起点。gap_slots 和事件 slot 从 0 开始，按 UTC 左闭右开区间归属。events 最多列出 64 条，溢出看 events_truncated。时间重合不能证明因果关系。
+
+
+<a id="incident"></a>
+
+## 11. 故障时间线
+
+从 v1.8 起，指定带时区的 RFC 3339 时间。窗口为目标时刻前后各 1–1440 分钟，默认各 15 分钟。起点包含、终点不含，边界年份限 1970–9998。先向机主确认时区，尤其是夏令时切换附近。
+
+```sh
+mendlan incident --at 2026-12-30T21:30:00+08:00 --minutes 15
+mendlan incident --at 2026-12-30T21:30:00+08:00 --input visit.jsonl --format markdown
+mendlan ctl SESSION incident --at 2026-12-30T21:30:00+08:00 --ids 1,2,3
+```
+
+- 本机默认输出过滤后的 JSON（`--format summary`），可选中文 Markdown。无输入文件时，读取本机系统或内核 warning 及以上索引、启动时间和崩溃元数据。Windows 另查 application 通道 info 及以上的 1000、1001、1002 事件。每个通道只取最新 20 条，遇到 partial_page 缩小窗口或通过会话续查。不会读取日志正文或转储内容，也不能补采历史性能数据。
+- `--input PATH` 只读取一个脱敏体检包或 `join --save`、`session --save` 的 JSONL 文件。沿用 diff 的普通文件、8 MiB、单会话和敏感字段校验，不接受标准输入、原始诊断或独立监控 JSON。旧报告缺少完整时间线时只标注各项最新记录，文件修改时间不代表崩溃时间。
+- 使用 v1.8 主控的 `ctl incident` 或 `mendlan_incident` 只分析本次会话的已结束任务，返回 JSON。传入 at、可选 minutes 和非空 ids 整数数组，任务号 1–32 且不重复。先用 logs 的 around 查询并按需续页，结合已有 diagnose、crash、system、monitor 任务。其他类型会忽略，至少需要一种相关任务。不启动新采集，不接受路径，沿用 report 的 AI 授权、撤权、错误和大小限制。编号 1、2、3 仅作示例。
+- `coverage` 按任务列出来源、状态、限制和原因。核对窗口不足、截断、采样缺口或拒绝访问。`timeline` 按 UTC 排序，含任务号、类型、分类及相对目标的毫秒偏移 offset_ms。监控使用实际采样偏移，嵌套 sample.offset_ms 相对监控起点。latest_only 指仅最新时间。observations 为窗口内观测数，重叠来源可能重复。最多保留最近目标时刻的 64 项，超出时 truncated 为 true。没有记录不能排除故障，时间相近不能证明因果。

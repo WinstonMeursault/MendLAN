@@ -17,9 +17,10 @@ const METRICS: [(&str, &str, f64); 7] = [
 
 pub(super) struct Marker {
     pub(super) at: OffsetDateTime,
-    source: Value,
-    id: u64,
-    task: u8,
+    pub(super) source: Value,
+    pub(super) id: u64,
+    pub(super) level: Option<u64>,
+    pub(super) task: u8,
 }
 
 pub(super) fn markers(
@@ -36,6 +37,7 @@ pub(super) fn markers(
         let source = super::case::facts(&json!({"source":row["source"]}), 0)?;
         list.push(Marker {
             at,
+            level: row["level"].as_u64(),
             source: source["source"].clone(),
             id,
             task,
