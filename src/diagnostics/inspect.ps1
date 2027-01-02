@@ -58,6 +58,28 @@ try {
                 }})
                 if (!$r.disks.Count) { $issues += 'health_unavailable' }
             } catch { $issues += 'health_unavailable' }
+            # Query each provider object directly, never join counters by list position or model.
+            $fields = @{wear_percent='Wear';temperature_c='Temperature';power_on_hours='PowerOnHours';read_errors_uncorrected='ReadErrorsUncorrected';write_errors_uncorrected='WriteErrorsUncorrected'}
+            $partialCounters = $false
+            for ($i=0; $i -lt $r.disks.Count; $i++) {
+                $disk = $health[$i]
+                if ([string]$disk.BusType -eq 'NVMe') { $r.disks[$i] | Add-Member -NotePropertyName nvme -NotePropertyValue $true }
+                if ($i -ge 4) { $partialCounters = $true; continue }
+                try {
+                    $stats = @(Get-StorageReliabilityCounter -PhysicalDisk $disk -ErrorAction Stop)
+                    if ($stats.Count -ne 1) { $partialCounters = $true; continue }
+                    foreach ($field in $fields.Keys) {
+                        $key = $fields[$field]
+                        $value = $stats[0].$key
+                        if ($null -eq $value -or $value -lt 0 -or ($field -eq 'temperature_c' -and ($value -eq 0 -or $value -gt 150))) {
+                            $partialCounters = $true
+                            continue
+                        }
+                        $r.disks[$i] | Add-Member -NotePropertyName $field -NotePropertyValue ([uint64]$value)
+                    }
+                } catch { $partialCounters = $true }
+            }
+            if ($partialCounters) { $issues += 'reliability_partial' }
             try {
                 $smart = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus -OperationTimeoutSec 4)
                 $r.smart_predict_failure = @($smart | Select-Object -First 16 -ExpandProperty PredictFailure)

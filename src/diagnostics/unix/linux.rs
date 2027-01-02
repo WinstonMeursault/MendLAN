@@ -161,7 +161,60 @@ pub(super) fn system_info(_: &Probe) -> io::Result<Value> {
     )
 }
 
-pub(super) fn disk(_: &Probe, data: &mut Value) {
+fn number(path: &std::path::Path) -> Option<i64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn nvme_counters(disk: &mut Value, raw: &Value) -> bool {
+    let log = &raw["nvme_smart_health_information_log"];
+    let mut complete = true;
+    for (key, field) in [
+        ("percentage_used", "wear_percent"),
+        ("power_on_hours", "power_on_hours"),
+        ("media_errors", "media_errors"),
+        ("unsafe_shutdowns", "unsafe_shutdowns"),
+        ("critical_warning", "critical_warning"),
+    ] {
+        if let Some(n) = log[key]
+            .as_u64()
+            .filter(|n| !matches!(key, "percentage_used" | "critical_warning") || *n <= 255)
+        {
+            disk[field] = json!(n);
+        } else {
+            complete = false;
+        }
+    }
+    if let Some(n) = log["temperature"]
+        .as_i64()
+        .filter(|n| (-50..=150).contains(n))
+    {
+        disk["temperature_c"] = json!(n);
+    }
+    complete
+}
+
+#[test]
+fn nvme_numbers_only() {
+    let mut disk = json!({});
+    assert!(!nvme_counters(
+        &mut disk,
+        &json!({"serial_number":"private","nvme_smart_health_information_log":{
+            "percentage_used":0,"temperature":35,"critical_warning":1,"media_errors":-1,
+            "unsafe_shutdowns":13,"power_on_hours":4096
+        }})
+    ));
+    assert_eq!(
+        disk,
+        json!({"wear_percent":0,"temperature_c":35,"critical_warning":1,
+        "unsafe_shutdowns":13,"power_on_hours":4096})
+    );
+}
+
+pub(super) fn disk(p: &Probe, data: &mut Value) {
+    let until = p
+        .deadline
+        .min(Instant::now() + std::time::Duration::from_secs(5));
+    let mut partial = false;
     let disks: Vec<_> = fs::read_dir("/sys/block")
         .into_iter()
         .flatten()
@@ -175,7 +228,44 @@ pub(super) fn disk(_: &Probe, data: &mut Value) {
                 .parse::<u64>()
                 .ok()?
                 .checked_mul(512)?;
-            Some(json!({"bytes":size,"model":super::super::hardware::product(&model)}))
+            let mut disk = json!({"bytes":size,"model":super::super::hardware::product(&model)});
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if let Some((controller, ns)) =
+                name.strip_prefix("nvme").and_then(|s| s.split_once('n'))
+                && controller.parse::<u32>().is_ok()
+                && ns.parse::<u32>().is_ok()
+            {
+                disk["nvme"] = json!(true);
+                let root = format!("/sys/class/nvme/nvme{controller}");
+                if let Some(temp) = fs::read_dir(root)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("hwmon"))
+                    .find_map(|e| number(&e.path().join("temp1_input")))
+                    .filter(|n| (-50000..=150000).contains(n))
+                {
+                    disk["temperature_c"] = json!(temp as f64 / 1000.);
+                }
+                let smart = "/usr/sbin/smartctl";
+                let counters = std::path::Path::new(smart)
+                    .is_file()
+                    .then(|| {
+                        let bytes = capture(
+                            Command::new(smart).args(["-A", "-j", &format!("/dev/{name}")]),
+                            until,
+                            p.cancelled,
+                        )
+                        .ok()?;
+                        serde_json::from_slice::<Value>(&bytes).ok()
+                    })
+                    .flatten();
+                if !counters.is_some_and(|v| nvme_counters(&mut disk, &v)) {
+                    partial = true;
+                }
+            }
+            Some(disk)
         })
         .take(16)
         .collect();
@@ -183,7 +273,11 @@ pub(super) fn disk(_: &Probe, data: &mut Value) {
     for (index, disk) in data["disks"].as_array_mut().unwrap().iter_mut().enumerate() {
         disk["disk_id"] = json!(index + 1);
     }
-    data["issues"] = json!(["smart_unsupported", "disk_links_unavailable"]);
+    let mut issues = vec!["smart_unsupported", "disk_links_unavailable"];
+    if partial {
+        issues.push("reliability_partial");
+    }
+    data["issues"] = json!(issues);
 }
 
 pub(super) fn battery(_: &Probe) -> io::Result<Value> {

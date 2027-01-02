@@ -83,11 +83,22 @@ pub(crate) fn assess(kind: &str, r: &Value) -> Vec<Value> {
         "disk" => {
             if r["smart_status"] == "Failing"
                 || entries(&r["smart_predict_failure"]).any(|x| x == true)
-                || entries(&r["disks"])
-                    .any(|x| x["health"] == "Unhealthy" || x["health"] == "Warning")
+                || entries(&r["disks"]).any(|x| {
+                    x["health"] == "Unhealthy"
+                        || x["health"] == "Warning"
+                        || x["wear_percent"].as_u64().is_some_and(|n| n >= 100)
+                        || [
+                            "critical_warning",
+                            "media_errors",
+                            "read_errors_uncorrected",
+                            "write_errors_uncorrected",
+                        ]
+                        .iter()
+                        .any(|key| x[key].as_u64().is_some_and(|n| n > 0))
+                })
             {
                 add(
-                    "存储健康或 SMART 返回异常",
+                    "存储健康、磨损或错误计数出现异常",
                     "可能存在存储故障风险",
                     "先确认重要数据已备份，再按本次快照的磁盘编号核查，勿按数组顺序匹配。",
                 );

@@ -69,6 +69,7 @@ pub(crate) fn reason(s: &str) -> &str {
         | "no_data"
         | "smart_unavailable"
         | "smart_unsupported"
+        | "reliability_partial"
         | "health_unavailable"
         | "health_timeout"
         | "disk_links_partial"
@@ -232,7 +233,8 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 };
                 json!(ver)
             }
-            "truncated"
+            "nvme"
+            | "truncated"
             | "bugchecks_truncated"
             | "timeline_truncated"
             | "has_more"
@@ -264,6 +266,21 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
                 v.clone()
             }
             "smart_predict_failure" if v.is_boolean() => v.clone(),
+            "wear_percent" | "critical_warning" if v.as_u64().is_some_and(|n| n <= 255) => {
+                v.clone()
+            }
+            "temperature_c" if v.as_f64().is_some_and(|n| (-50.0..=150.0).contains(&n)) => {
+                v.clone()
+            }
+            "unsafe_shutdowns"
+            | "power_on_hours"
+            | "media_errors"
+            | "read_errors_uncorrected"
+            | "write_errors_uncorrected"
+                if v.is_u64() =>
+            {
+                v.clone()
+            }
             "count"
             | "id"
             | "level"

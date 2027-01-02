@@ -2,8 +2,13 @@
 $ErrorActionPreference = 'Stop'
 $fixture = @{reads=0;swap=$false;duplicate=$false}
 function Get-PhysicalDisk {
-    [pscustomobject]@{SerialNumber='secretB';HealthStatus='Warning';Size=200}
+    [pscustomobject]@{SerialNumber='secretB';BusType='NVMe';HealthStatus='Warning';Size=200}
     [pscustomobject]@{SerialNumber='secretA';HealthStatus='Healthy';Size=100}
+}
+function Get-StorageReliabilityCounter($PhysicalDisk) {
+    if ($PhysicalDisk.SerialNumber -eq 'secretB') {
+        [pscustomobject]@{Wear=0;Temperature=37;PowerOnHours=456;ReadErrorsUncorrected=2;WriteErrorsUncorrected=0;DeviceId='hidden'}
+    }
 }
 function Get-CimInstance($ClassName,$Namespace,$Filter,$OperationTimeoutSec) {
     switch ($ClassName) {
@@ -52,6 +57,8 @@ function Snapshot($topic) {
     $raw | ConvertFrom-Json
 }
 $d=Snapshot health
+if (!$d.disks[0].nvme -or $d.disks[0].wear_percent -ne 0 -or $d.disks[0].power_on_hours -ne 456 -or $d.disks[0].temperature_c -ne 37 -or $d.disks[0].read_errors_uncorrected -ne 2) { throw 'reliability counters' }
+if ($null -ne $d.disks[1].wear_percent -or $d.issues -notcontains 'reliability_partial') { throw 'missing counters' }
 if (!$d.volumes) { throw ($d | ConvertTo-Json -Depth 5) }
 if ($d.volumes[0].partition_ids.Count -ne 2 -or $d.partitions[0].disk_id -ne 2 -or $d.partitions[1].disk_id -ne 1) { throw 'spanned volume' }
 if ($d.disks[0].disk_id -ne 2 -or !$d.physical_disks[1].smart_predict_failure -or $null -ne $d.physical_disks[0].smart_predict_failure) { throw 'health mapping' }

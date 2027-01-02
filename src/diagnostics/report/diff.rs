@@ -1813,6 +1813,7 @@ fn insufficient(key: &GuidanceKey, data: &Value) -> bool {
         }
         "disk" => {
             disk_smart_anomaly_count(data).is_none()
+                || collect_issues_set(data, false).contains("reliability_partial")
                 || disk_health_counts(data).is_none_or(|c| c.unknown > 0)
         }
         _ => false,
