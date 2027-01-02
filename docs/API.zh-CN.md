@@ -1,4 +1,4 @@
-# MendLAN v1.9.0 命令行与会话 API
+# MendLAN v1.10.0 命令行与会话 API
 
 [中文指南](README.zh-CN.md) | [English API](API.md)
 
@@ -122,6 +122,14 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `network` | 统计接口、私有与链路本地 IPv4 地址数量。检查默认网关和 DNS 配置，不返回地址，不发起外部探测。Unix 网关检查仅覆盖 IPv4。 |
 
 Windows 主机通过 `device_links` 声明关联能力。仅在同一次 `inspect disk` 中，按 `volumes[].partition_ids` 查找 `partitions[].partition_id`，再用 `disk_id` 关联 `physical_disks` 和含该编号的 `disks` 健康记录。跨盘卷可有多个分区。仅在物理盘上有对应字段时才可归属 SMART 预测。`inspect battery` 的 `batteries[]` 按 `battery_id` 分组，可能含 `charge_percent`、`design_mwh`、`full_mwh`、`cycles`。编号不能跨快照使用。检查 `disk_links_partial`、`disk_links_unavailable`、`disk_topology_changed`、`battery_links_partial`。缺失值表示未知。旧数组仍独立，切勿按下标关联。
+
+### v1.10 崩溃分析
+
+本机运行 `mendlan inspect crash`，会话中可用 `checkup crash`。用 `incident` 对照症状出现时间。
+
+- Windows 的 `bugchecks[]` 保留数字 `code`。常见码附带[微软停止码名称](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-code-reference2) `stop_name`，例如 278（0x116）对应 VIDEO_TDR_FAILURE。未映射时省略名称。非零无符号 32 位码的 `observed_count` 表示同一快照内该码出现的次数，包含时间线窗口外的记录。不要逐行相加。导入报告时重新计算名称和次数。
+- `crash_files[]` 保留最近 16 个可用的文件修改时间 `time_utc`，`file_type` 为 `minidump`、`panic` 或 `crash`。Windows 可额外记录一个 MEMORY.DMP，类型为 `memory_dump`。文件统计不受 720 小时限制。`crash_files_limit` 表示有更多文件，`dump_metadata_unavailable` 表示元数据不完整。结果不含路径或文件正文。
+- 在 `incident` 中区分 `crash_file` 修改时间与 `bugcheck` 事件。同一次故障可能产生多条观测，不能仅凭停止码名称判定故障部件。
 
 ### v1.9 硬件健康读数
 

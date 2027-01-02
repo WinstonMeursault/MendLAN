@@ -1,4 +1,4 @@
-# MendLAN v1.9.0 CLI and session API
+# MendLAN v1.10.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
@@ -122,6 +122,14 @@ mendlan connect 192.168.1.25:49761 --hours 24 --format summary
 | `network` | Counts interfaces, private and link-local IPv4 addresses. Reports gateway and DNS configuration flags without addresses or external probes. Unix gateway checks cover IPv4 only. |
 
 Windows hosts advertise `device_links`. Within one `inspect disk` snapshot, match `volumes[].partition_ids` to `partitions[].partition_id`, then use `disk_id` to find `physical_disks` and matching health entries in `disks`. Spanned volumes may reference multiple partitions. Attribute SMART only when present on that physical disk. In `inspect battery`, each `batteries[]` entry has a temporary `battery_id` and may include `charge_percent`, `design_mwh`, `full_mwh` and `cycles`. IDs expire with the snapshot. Check `disk_links_partial`, `disk_links_unavailable`, `disk_topology_changed` and `battery_links_partial`. Missing values are unknown. Never pair legacy arrays by index.
+
+### Crash evidence in v1.10
+
+Run `mendlan inspect crash`, or use `checkup crash` in a session. Use `incident` to align observations with a symptom time.
+
+- Windows `bugchecks[]` retains numeric `code`. Common codes include a [Microsoft stop name](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-code-reference2) in `stop_name` (278 / 0x116 gives VIDEO_TDR_FAILURE). Unmapped codes have no name. For positive 32-bit codes, `observed_count` counts matching rows in that snapshot, including rows outside the incident window. Do not sum it across rows. Imported labels and counts are recomputed.
+- `crash_files[]` lists the newest 16 available modification times (`time_utc`) with `file_type` of `minidump`, `panic` or `crash`. Windows can add one `memory_dump` for MEMORY.DMP. File inventory has no 720-hour cutoff. `crash_files_limit` indicates extra files and `dump_metadata_unavailable` signals incomplete metadata. No paths or file contents are collected in the result.
+- In `incident`, distinguish `crash_file` timestamps from `bugcheck` events. One failure may produce multiple observations. A stop name alone cannot identify a faulty component.
 
 ### Hardware health readings in v1.9
 
