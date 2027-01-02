@@ -75,6 +75,12 @@ fn tools() -> Value {
             vec!["ids"],
         ),
         (
+            "incident",
+            "Build a UTC timeline from finished logs, system, crash, diagnose or monitor task IDs. Pass an RFC3339 timestamp with offset. No new collection. Check coverage, gaps and truncation before interpreting timing.",
+            json!({"at":{"type":"string","format":"date-time"},"minutes":{"type":"integer","minimum":1,"maximum":1440,"default":15},"ids":ids}),
+            vec!["at", "ids"],
+        ),
+        (
             "diff",
             "Compare two disjoint sets of finished task IDs from this session. Check warnings and limitations.",
             json!({"before":ids,"after":ids}),
@@ -154,6 +160,9 @@ fn operation(params: &Value) -> Option<Op> {
         && !index.valid()
     {
         return None;
+    }
+    if let Op::Incident { at, minutes, .. } = &op {
+        crate::diagnostics::report::incident::Window::new(at, *minutes).ok()?;
     }
     op.valid_selection().then_some(op)
 }
@@ -291,10 +300,29 @@ mod tests {
     }
 
     #[test]
+    fn incident_uses_only_selected_cached_ids() {
+        let call = |args: Value| operation(&json!({"name":"mendlan_incident","arguments":args}));
+        let at = "2026-01-01T00:00:00Z";
+        assert!(call(json!({"at":at,"ids":[1,2]})).is_some());
+        for args in [
+            json!({"at":at}),
+            json!({"at":at,"ids":[]}),
+            json!({"at":at,"ids":[1,1]}),
+            json!({"at":at,"ids":[33]}),
+            json!({"at":at,"ids":[1],"input":"file"}),
+            json!({"at":"2026-01-01","ids":[1]}),
+            json!({"at":at,"ids":[1],"minutes":1441}),
+        ] {
+            assert!(call(args).is_none());
+        }
+    }
+
+    #[test]
     fn every_advertised_tool_routes_to_a_typed_operation() {
         for item in tools().as_array().unwrap() {
             let name = item["name"].as_str().unwrap();
             let args = match name {
+                "mendlan_incident" => json!({"at":"2026-01-01T00:00:00Z","ids":[1]}),
                 "mendlan_report" => json!({"ids":[1]}),
                 "mendlan_diff" => json!({"before":[1],"after":[2]}),
                 "mendlan_inspect" => json!({"topic":"hardware"}),

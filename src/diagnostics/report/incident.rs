@@ -116,6 +116,10 @@ impl Window {
         case::parse(&bytes)
     }
 
+    pub(crate) fn cached(&self, bytes: &[u8]) -> io::Result<Value> {
+        self.summarize(&case::parse(bytes)?)
+    }
+
     fn summarize(&self, case: &ParsedCase) -> io::Result<Value> {
         let mut rows = Vec::new();
         let mut coverage = Vec::new();

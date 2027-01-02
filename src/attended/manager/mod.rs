@@ -65,6 +65,15 @@ pub enum Op {
         #[arg(required = true, value_delimiter = ',')]
         ids: Vec<u8>,
     },
+    /// Align saved observations around an RFC3339 time without starting tasks
+    Incident {
+        #[arg(long)]
+        at: String,
+        #[arg(long,default_value_t=15,value_parser=clap::value_parser!(u16).range(1..=1440))]
+        minutes: u16,
+        #[arg(long, required = true, value_delimiter = ',')]
+        ids: Vec<u8>,
+    },
     /// Compare two disjoint selections of finished tasks, in supplied order
     Diff {
         #[arg(long, required = true, value_delimiter = ',')]
@@ -99,6 +108,7 @@ impl Op {
         };
         match self {
             Self::Report { ids } => valid(ids),
+            Self::Incident { ids, .. } => valid(ids),
             Self::Diff { before, after } => valid(before) && valid(after),
             _ => true,
         }
@@ -355,6 +365,10 @@ impl Broker {
         let right = after.map(|ids| self.selection(ids)).transpose()?;
         let summary =
             report::managed_summary(&left, right.as_deref()).map_err(|_| "invalid_report")?;
+        Self::bounded(summary)
+    }
+
+    fn bounded(summary: Value) -> Result<Value, &'static str> {
         if summary.to_string().len() >= 65536 {
             return Err("result_too_large");
         }
@@ -389,6 +403,16 @@ impl Broker {
             }
             Op::Close => Request::Close,
             _ if self.paused => return Ok(rejected("paused")),
+            Op::Incident { at, minutes, ids } => {
+                let Ok(window) = report::incident::Window::new(&at, minutes) else {
+                    return Ok(rejected("invalid_window"));
+                };
+                let result = self
+                    .selection(&ids)
+                    .and_then(|bytes| window.cached(&bytes).map_err(|_| "invalid_report"))
+                    .and_then(Self::bounded);
+                return Ok(result.unwrap_or_else(rejected));
+            }
             Op::Report { ids } => return Ok(self.summary(&ids, None).unwrap_or_else(rejected)),
             Op::Diff { before, after } => {
                 return Ok(self.summary(&before, Some(&after)).unwrap_or_else(rejected));
