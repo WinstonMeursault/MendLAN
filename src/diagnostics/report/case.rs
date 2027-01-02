@@ -393,6 +393,9 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
     if out.get("battery_id").is_some() || data["topic"] == "battery" {
         crate::diagnostics::inspect::battery_health(&mut out);
     }
+    if data["topic"] == "crash" {
+        crate::diagnostics::inspect::label_bugchecks(&mut out);
+    }
     Ok(out)
 }
 
@@ -725,5 +728,23 @@ mod tests {
 
         let err = parse(lines.trim_end().as_bytes()).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+    #[test]
+    fn bugcheck_labels_are_derived_from_observed_codes() {
+        let data = facts(
+            &json!({"topic":"crash","bugchecks_truncated":true,"bugchecks":[
+                {"code":278,"stop_name":"private","observed_count":99},{"code":278},
+                {"code":4294967295u64},{"code":null},{"code":4294967296u64}
+            ]}),
+            0,
+        )
+        .unwrap();
+        let rows = &data["bugchecks"];
+        assert_eq!(rows[0]["stop_name"], "VIDEO_TDR_FAILURE");
+        assert_eq!(rows[1]["observed_count"], 2);
+        assert_eq!(rows[2]["observed_count"], 1);
+        assert!(rows[2]["stop_name"].is_null());
+        assert!(rows[3]["observed_count"].is_null());
+        assert!(rows[4]["observed_count"].is_null());
     }
 }

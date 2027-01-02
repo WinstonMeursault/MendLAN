@@ -65,6 +65,43 @@ pub(super) fn battery_health(row: &mut Value) {
     }
 }
 
+// Microsoft Bug Check Code Reference. Names identify stop conditions, not causes.
+pub(super) fn label_bugchecks(data: &mut Value) {
+    let Some(rows) = data.get_mut("bugchecks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let code = |row: &Value| {
+        u32::try_from(row["code"].as_u64()?)
+            .ok()
+            .filter(|n| *n != 0)
+    };
+    let mut counts = std::collections::BTreeMap::new();
+    for n in rows.iter().filter_map(code) {
+        *counts.entry(n).or_insert(0usize) += 1;
+    }
+    for row in rows {
+        let Some(n) = code(row) else { continue };
+        row["observed_count"] = json!(counts[&n]);
+        let name = match n {
+            0x0A => "IRQL_NOT_LESS_OR_EQUAL",
+            0x1A => "MEMORY_MANAGEMENT",
+            0x3B => "SYSTEM_SERVICE_EXCEPTION",
+            0x50 => "PAGE_FAULT_IN_NONPAGED_AREA",
+            0x7B => "INACCESSIBLE_BOOT_DEVICE",
+            0x7E => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
+            0x9F => "DRIVER_POWER_STATE_FAILURE",
+            0xD1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+            0xEF => "CRITICAL_PROCESS_DIED",
+            0x101 => "CLOCK_WATCHDOG_TIMEOUT",
+            0x116 => "VIDEO_TDR_FAILURE",
+            0x124 => "WHEA_UNCORRECTABLE_ERROR",
+            0x133 => "DPC_WATCHDOG_VIOLATION",
+            _ => continue,
+        };
+        row["stop_name"] = json!(name);
+    }
+}
+
 pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(25);
     if cancel() {
@@ -133,6 +170,9 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
                 battery_health(pack);
             }
         }
+    }
+    if matches!(topic, Topic::Crash) {
+        label_bugchecks(&mut data);
     }
     data["topic"] = json!(topic);
     data["platform"] = json!(std::env::consts::OS);

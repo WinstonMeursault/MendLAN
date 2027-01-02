@@ -224,7 +224,7 @@ impl Window {
                                 if let Some(at) = item["time_utc"].as_str() {
                                     add(
                                         timestamp(at)?,
-                                        json!({"source":"BugCheck","code":item["code"].as_u64()}),
+                                        json!({"source":"BugCheck","code":item["code"].as_u64(),"stop_name":item["stop_name"],"observed_count":item["observed_count"]}),
                                     )?;
                                 } else {
                                     issues.push("invalid_event");
@@ -318,6 +318,13 @@ fn markdown(r: &Value) {
         }
         if let Some(code) = v["code"].as_u64() {
             detail = format!("0x{code:08X}");
+            if let Some(name) = v["stop_name"].as_str() {
+                detail.push(' ');
+                detail.push_str(name);
+            }
+            if let Some(count) = v["observed_count"].as_u64().filter(|n| *n > 1) {
+                detail.push_str(&format!("（该快照内同码 {count} 次）"));
+            }
         }
         if v["sample"].is_object() {
             detail = format!("`{}`", v["sample"]);

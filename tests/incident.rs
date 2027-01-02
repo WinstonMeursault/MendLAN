@@ -83,6 +83,8 @@ fn aligned_window_and_redaction() {
         [1, 3, 2, 4, 1, 4]
     );
     assert_eq!(events[1]["code"], 278);
+    assert_eq!(events[1]["stop_name"], "VIDEO_TDR_FAILURE");
+    assert_eq!(events[1]["observed_count"], 1);
     assert_eq!(events[3]["sample"]["cpu_percent"], 95.0);
     assert_eq!(events[4]["source"], "other");
     assert_eq!(events[5]["sample"]["issue"], "missed_slot");
