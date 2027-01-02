@@ -4,6 +4,8 @@
 
 MendLAN is a portable tool for diagnosing a computer with its owner present. Connect both computers to a trusted LAN or phone hotspot. The owner opens a local web page or terminal. The technician uses the CLI to check hardware, read event indexes and collect diagnostic summaries. Either computer can end the session. No permanent service or cloud account is required.
 
+Run `mendlan inspect crash` for common Windows stop names and crash file timestamps. Use `mendlan incident` to compare them with nearby events. Dump contents stay on the device.
+
 ## Choose a build
 
 Download the ZIP for **each computer** from [Releases](https://github.com/WinstonMeursault/MendLAN/releases). Both ends can use different operating systems and architectures.
@@ -127,6 +129,6 @@ python3 tests/loopback.py target/release/mendlan
 python3 tests/attended.py target/release/mendlan
 ```
 
-Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.9.0` with a fresh output directory and the matching version.
+Add `.exe` on Windows. To reproduce packaging, check out the exact release tag, download the seven [CI artifacts](https://github.com/WinstonMeursault/MendLAN/actions/workflows/check.yml) with `gh run download RUN_ID -D target/artifacts`, and run `python3 -B scripts/package.py target/artifacts target/dist/v1.10.0` with a fresh output directory and the matching version.
 
 Licensed under [AGPL-3.0-only](LICENSE).

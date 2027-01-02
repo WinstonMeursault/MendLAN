@@ -202,7 +202,8 @@ pub(super) fn inspect(
             #[cfg(target_os = "linux")]
             let (folder, ext) = ("/var/crash", "crash");
             let mut count = 0;
-            let mut latest = None;
+            let mut times = Vec::new();
+            let mut missing = false;
             let entries = match std::fs::read_dir(folder) {
                 Ok(entries) => entries,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -220,10 +221,26 @@ pub(super) fn inspect(
                 }
                 count += 1;
                 if let Ok(t) = entry.metadata().and_then(|m| m.modified()) {
-                    latest = latest.max(Some(t));
+                    times.push(t);
+                    times.sort_unstable_by(|a, b| b.cmp(a));
+                    times.truncate(16);
+                } else {
+                    missing = true;
                 }
             }
-            json!({"file_type":ext,"count":count,"latest_modified_utc":latest.map(|t|utc(t.into()))})
+            let mut issues = Vec::new();
+            if missing {
+                issues.push("dump_metadata_unavailable");
+            }
+            if count > 16 {
+                issues.push("crash_files_limit");
+            }
+            let files: Vec<_> = times
+                .into_iter()
+                .map(|t| json!({"file_type":ext,"time_utc":utc(t.into())}))
+                .collect();
+            json!({"file_type":ext,"count":count,"latest_modified_utc":files.first().map(|f|&f["time_utc"]),
+                   "crash_files":files,"issues":issues})
         }
         Topic::System => platform::system_info(&p)?,
         Topic::Battery => platform::battery(&p)?,

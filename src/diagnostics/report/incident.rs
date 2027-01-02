@@ -224,7 +224,19 @@ impl Window {
                                 if let Some(at) = item["time_utc"].as_str() {
                                     add(
                                         timestamp(at)?,
-                                        json!({"source":"BugCheck","code":item["code"].as_u64()}),
+                                        json!({"source":"BugCheck","code":item["code"].as_u64(),"stop_name":item["stop_name"],"observed_count":item["observed_count"]}),
+                                    )?;
+                                } else {
+                                    issues.push("invalid_event");
+                                }
+                            }
+                        }
+                        if let Some(files) = d["crash_files"].as_array() {
+                            for file in files {
+                                if let Some(at) = file["time_utc"].as_str() {
+                                    add(
+                                        timestamp(at)?,
+                                        json!({"source":"file_modified","file_type":file["file_type"]}),
                                     )?;
                                 } else {
                                     issues.push("invalid_event");
@@ -236,7 +248,7 @@ impl Window {
                                 json!({"source":"file_modified","latest_only":true}),
                             )?;
                             issues.push("summary_only");
-                        } else {
+                        } else if !d["bugchecks"].is_array() {
                             issues.push("no_crash_times");
                         }
                     }
@@ -318,6 +330,16 @@ fn markdown(r: &Value) {
         }
         if let Some(code) = v["code"].as_u64() {
             detail = format!("0x{code:08X}");
+            if let Some(name) = v["stop_name"].as_str() {
+                detail.push(' ');
+                detail.push_str(name);
+            }
+            if let Some(count) = v["observed_count"].as_u64().filter(|n| *n > 1) {
+                detail.push_str(&format!("（该快照内同码 {count} 次）"));
+            }
+        }
+        if let Some(kind) = v["file_type"].as_str() {
+            detail = format!("{kind} 文件修改时间");
         }
         if v["sample"].is_object() {
             detail = format!("`{}`", v["sample"]);
