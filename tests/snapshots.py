@@ -14,6 +14,18 @@ for topic in ["system", "hardware", "drivers", "disk", "battery", "performance",
         print(topic, result["error"])
         continue
     assert result["platform"] in ("macos", "windows", "linux") and result["collected_utc"]
+    if topic == "network":
+        assert 0 <= result["private_ipv4_count"] + result["link_local_ipv4_count"] <= result["ipv4_count"]
+        assert 0 <= result["link_local_ipv6_count"] <= result["ipv6_count"]
+        for key, value in result.items():
+            if key.endswith("_configured"):
+                assert type(value) is bool
+            elif key.endswith("_count"):
+                assert type(value) is int and value >= 0
+            else:
+                assert key in {"topic", "platform", "collected_utc", "issues"}
+        if "dns_configured" in result:
+            assert result["dns_configured"] == (result["ipv4_dns_configured"] or result["ipv6_dns_configured"])
     if topic == "hardware":
         assert result["memory_bytes"] > 0 and result["cpu"]
         for k in ("physical_cores", "logical_processors", "memory_slots", "memory_modules_installed"):

@@ -103,42 +103,104 @@ use super::{
 };
 use serde_json::json;
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_default(table: &str, ipv6: bool) -> bool {
+    table.lines().any(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let flags = if ipv6 {
+            if fields.len() < 10
+                || fields[0] != "00000000000000000000000000000000"
+                || fields[1] != "00"
+            {
+                return false;
+            }
+            fields[8]
+        } else {
+            if fields.len() < 8 || fields[1] != "00000000" || fields[7] != "00000000" {
+                return false;
+            }
+            fields[3]
+        };
+        // Require RTF_UP and exclude RTF_REJECT, including the IPv6 unreachable default.
+        u32::from_str_radix(flags, 16).is_ok_and(|f| f & 0x201 == 1)
+    })
+}
+
+fn dns_families(text: &str) -> (bool, bool) {
+    let (mut v4, mut v6) = (false, false);
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let value = match words.next() {
+            Some("nameserver") => words.next(),
+            Some(key) if key.starts_with("nameserver[") && words.next() == Some(":") => {
+                words.next()
+            }
+            _ => continue,
+        };
+        let Some(ip) = value.and_then(|s| s.split('%').next()?.parse::<std::net::IpAddr>().ok())
+        else {
+            continue;
+        };
+        if !ip.is_unspecified() && !ip.is_multicast() {
+            v4 |= ip.is_ipv4();
+            v6 |= ip.is_ipv6();
+        }
+    }
+    (v4, v6)
+}
+
 pub(super) fn network(data: &mut Value, _deadline: Instant, _cancel: &dyn Fn() -> bool) {
     #[cfg(target_os = "linux")]
-    let (gateway, dns) = (
-        std::fs::read_to_string("/proc/net/route").map(|s| {
-            s.lines()
-                .any(|line| line.split_whitespace().nth(1) == Some("00000000"))
-        }),
-        std::fs::read_to_string("/etc/resolv.conf").map(|s| {
-            s.lines()
-                .any(|line| line.split_whitespace().next() == Some("nameserver"))
-        }),
+    let (v4, v6, dns) = (
+        std::fs::read_to_string("/proc/net/route").map(|s| linux_default(&s, false)),
+        std::fs::read_to_string("/proc/net/ipv6_route").map(|s| linux_default(&s, true)),
+        std::fs::read_to_string("/etc/resolv.conf"),
     );
     #[cfg(target_os = "macos")]
-    let (gateway, dns) = {
+    let (v4, v6, dns) = {
         let p = Probe {
             deadline: _deadline,
             cancelled: _cancel,
         };
-        (
-            p.read("/usr/sbin/netstat", &["-rn", "-f", "inet"])
+        let route = |family: &str| {
+            p.read("/usr/sbin/netstat", &["-rn", "-f", family])
                 .map(|s| {
-                    s.lines()
-                        .any(|line| line.split_whitespace().next() == Some("default"))
-                }),
-            p.read("/usr/sbin/scutil", &["--dns"]).map(|s| {
-                s.lines()
-                    .any(|line| line.trim_start().starts_with("nameserver["))
-            }),
+                    s.lines().any(|line| {
+                        let mut fields = line.split_whitespace();
+                        fields.next() == Some("default")
+                            && fields.nth(1).is_some_and(|flags| {
+                                flags.contains('U') && !flags.contains(['R', 'B'])
+                            })
+                    })
+                })
+        };
+        (
+            route("inet"),
+            route("inet6"),
+            p.read("/usr/sbin/scutil", &["--dns"]),
         )
     };
     let mut issues = vec![];
-    for (name, flag) in [("gateway", gateway), ("dns", dns)] {
-        match flag {
-            Ok(value) => data[format!("{name}_configured")] = json!(value),
-            Err(_) => issues.push(format!("{name}_unavailable")),
+    // Keep the legacy Unix gateway flag IPv4-only for comparisons with older snapshots.
+    match v4 {
+        Ok(value) => {
+            data["gateway_configured"] = json!(value);
+            data["ipv4_gateway_configured"] = json!(value);
         }
+        Err(_) => issues.push("gateway_unavailable"),
+    }
+    match v6 {
+        Ok(value) => data["ipv6_gateway_configured"] = json!(value),
+        Err(_) => issues.push("ipv6_gateway_unavailable"),
+    }
+    match dns {
+        Ok(s) => {
+            let (ipv4, ipv6) = dns_families(&s);
+            data["ipv4_dns_configured"] = json!(ipv4);
+            data["ipv6_dns_configured"] = json!(ipv6);
+            data["dns_configured"] = json!(ipv4 || ipv6);
+        }
+        Err(_) => issues.push("dns_unavailable"),
     }
     data["issues"] = json!(issues);
 }
@@ -250,6 +312,42 @@ pub(super) fn inspect(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dns_families_handle_scoped_addresses_and_comments() {
+        use super::dns_families;
+        assert_eq!(
+            dns_families("# nameserver 1.1.1.1\nnameserver bogus\nnameserver ::"),
+            (false, false)
+        );
+        assert_eq!(dns_families("nameserver 127.0.0.53 # stub"), (true, false));
+        assert_eq!(dns_families("  nameserver[0] : fe80::1%en0"), (false, true));
+        assert_eq!(
+            dns_families("nameserver 192.0.2.1\nnameserver 2001:db8::1"),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn default_route_requires_zero_prefix_and_active_flags() {
+        use super::linux_default;
+        assert!(!linux_default(
+            "eth0 00000000 00000000 0001 0 0 0 00000080",
+            false
+        ));
+        assert!(!linux_default(
+            "eth0 00000000 00000000 0000 0 0 0 00000000",
+            false
+        ));
+        assert!(linux_default(
+            "eth0 00000000 0100000A 0003 0 0 0 00000000",
+            false
+        ));
+        let route = "00000000000000000000000000000000 00 :: 00 :: 0 0 0 00000201 lo";
+        assert!(!linux_default(route, true));
+        assert!(linux_default(&route.replace("0201", "0001"), true));
+        assert!(!linux_default("invalid", true));
+    }
+
     #[test]
     fn native_summary() {
         let report = super::super::collect(1).unwrap();

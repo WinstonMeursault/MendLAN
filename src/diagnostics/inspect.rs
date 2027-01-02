@@ -143,11 +143,26 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
         #[cfg(windows)]
         match windows(topic, false, deadline, cancel) {
             Ok(config) => {
-                for key in ["gateway_configured", "dns_configured"] {
-                    network[key] = config[key].clone();
+                for key in [
+                    "gateway_configured",
+                    "dns_configured",
+                    "ipv4_gateway_configured",
+                    "ipv6_gateway_configured",
+                    "ipv4_dns_configured",
+                    "ipv6_dns_configured",
+                ] {
+                    if let Some(flag) = config[key].as_bool() {
+                        network[key] = json!(flag);
+                    }
                 }
             }
-            Err(_) => network["issues"] = json!(["gateway_unavailable", "dns_unavailable"]),
+            Err(_) => {
+                network["issues"] = json!([
+                    "gateway_unavailable",
+                    "ipv6_gateway_unavailable",
+                    "dns_unavailable"
+                ])
+            }
         }
         #[cfg(unix)]
         super::unix::network(&mut network, deadline, cancel);

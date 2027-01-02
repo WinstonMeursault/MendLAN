@@ -107,3 +107,12 @@ if ($b.batteries[0].design_mwh -ne 60000 -or $b.batteries[0].full_mwh -ne 48000)
 $fixture.match=$false
 $b=Snapshot battery
 if ($b.batteries[0].design_mwh -gt 0) { throw 'ambiguous fallback attached' }
+
+function Get-CimInstance($ClassName,$Filter) {
+    if ($ClassName -ne 'Win32_NetworkAdapterConfiguration' -or $Filter -ne 'IPEnabled=True') { throw 'unexpected network query' }
+    [pscustomobject]@{DefaultIPGateway=@('fe80::1','0.0.0.0');DNSServerSearchOrder=@('192.0.2.53','invalid');Description='hidden'}
+}
+$n=Snapshot network
+if (!$n.gateway_configured -or !$n.ipv6_gateway_configured -or $n.ipv4_gateway_configured) { throw 'IPv6-only gateway' }
+if (!$n.dns_configured -or !$n.ipv4_dns_configured -or $n.ipv6_dns_configured) { throw 'IPv4-only resolver' }
+if (($n | ConvertTo-Json) -match 'fe80|192\.0\.2') { throw 'address disclosed' }
