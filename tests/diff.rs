@@ -374,7 +374,7 @@ fn normal_bundle_and_join_diff_summary_and_markdown() {
             "network",
             Some("completed"),
             None,
-            json!({"topic":"network","platform":"linux","gateway_configured":false,"dns_configured":true,"interface_count":1}),
+            json!({"topic":"network","platform":"linux","gateway_configured":false,"dns_configured":true,"interface_count":1,"ipv6_count":1,"ipv6_gateway_configured":false,"ipv4_count":-1}),
         )],
     );
     let j_after = write_jsonl(
@@ -387,10 +387,15 @@ fn normal_bundle_and_join_diff_summary_and_markdown() {
             "network",
             Some("completed"),
             None,
-            json!({"topic":"network","platform":"linux","gateway_configured":true,"dns_configured":true,"interface_count":2}),
+            json!({"topic":"network","platform":"linux","gateway_configured":true,"dns_configured":true,"interface_count":2,"ipv6_count":3,"ipv6_gateway_configured":true,"ipv4_count":1,"ipv6_dns_configured":true}),
         )],
     );
     let j_sum = diff_summary(&j_before, &j_after);
+    let net = &j_sum["topics"]["network"]["summary"];
+    assert_eq!(net["ipv6_count"]["delta"], 2);
+    assert_eq!(net["ipv6_gateway_configured"]["changed"], true);
+    assert!(net["ipv4_count"]["delta"].is_null());
+    assert!(net["ipv6_dns_configured"]["changed"].is_null());
     assert_eq!(j_sum["platform"], "linux");
     assert_eq!(j_sum["before"]["bundle"], false);
     assert_eq!(

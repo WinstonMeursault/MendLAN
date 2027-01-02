@@ -284,6 +284,13 @@ struct CrashSummary {
 struct NetworkSummary {
     gateway_configured: BoolChange,
     dns_configured: BoolChange,
+    ipv4_gateway_configured: BoolChange,
+    ipv6_gateway_configured: BoolChange,
+    ipv4_dns_configured: BoolChange,
+    ipv6_dns_configured: BoolChange,
+    ipv4_count: U64Delta,
+    ipv6_count: U64Delta,
+    link_local_ipv6_count: U64Delta,
     interface_count: U64Delta,
     private_ipv4_count: U64Delta,
     link_local_ipv4_count: U64Delta,
@@ -1471,21 +1478,20 @@ fn bool_change(before: &Value, after: &Value, key: &str) -> BoolChange {
 }
 
 fn compare_network(before: &Value, after: &Value) -> NetworkSummary {
+    let count = |key: &str| u64_delta_struct(before[key].as_u64(), after[key].as_u64());
     NetworkSummary {
         gateway_configured: bool_change(before, after, "gateway_configured"),
         dns_configured: bool_change(before, after, "dns_configured"),
-        interface_count: u64_delta_struct(
-            before.get("interface_count").and_then(Value::as_u64),
-            after.get("interface_count").and_then(Value::as_u64),
-        ),
-        private_ipv4_count: u64_delta_struct(
-            before.get("private_ipv4_count").and_then(Value::as_u64),
-            after.get("private_ipv4_count").and_then(Value::as_u64),
-        ),
-        link_local_ipv4_count: u64_delta_struct(
-            before.get("link_local_ipv4_count").and_then(Value::as_u64),
-            after.get("link_local_ipv4_count").and_then(Value::as_u64),
-        ),
+        ipv4_gateway_configured: bool_change(before, after, "ipv4_gateway_configured"),
+        ipv6_gateway_configured: bool_change(before, after, "ipv6_gateway_configured"),
+        ipv4_dns_configured: bool_change(before, after, "ipv4_dns_configured"),
+        ipv6_dns_configured: bool_change(before, after, "ipv6_dns_configured"),
+        interface_count: count("interface_count"),
+        ipv4_count: count("ipv4_count"),
+        ipv6_count: count("ipv6_count"),
+        private_ipv4_count: count("private_ipv4_count"),
+        link_local_ipv4_count: count("link_local_ipv4_count"),
+        link_local_ipv6_count: count("link_local_ipv6_count"),
         issues: build_issues_diff(
             collect_issues_set(before, false),
             collect_issues_set(after, false),
@@ -2271,7 +2277,7 @@ fn render_markdown(report: &DiffReport) -> String {
             Some(TopicSummary::Network(s)) => {
                 let _ = writeln!(
                     out,
-                    "- 默认网关：{} -> {} | DNS：{} -> {} | 接口数：{} -> {}（差值 {}）",
+                    "- 默认网关（Unix 仅 IPv4）：{} -> {} | DNS：{} -> {} | 接口数：{} -> {}（差值 {}）",
                     fmt_bool_opt(s.gateway_configured.before),
                     fmt_bool_opt(s.gateway_configured.after),
                     fmt_bool_opt(s.dns_configured.before),
@@ -2280,6 +2286,37 @@ fn render_markdown(report: &DiffReport) -> String {
                     fmt_opt(s.interface_count.after),
                     fmt_signed_opt(s.interface_count.delta)
                 );
+                for (family, total, link, gateway, dns) in [
+                    (
+                        "IPv4",
+                        &s.ipv4_count,
+                        &s.link_local_ipv4_count,
+                        &s.ipv4_gateway_configured,
+                        &s.ipv4_dns_configured,
+                    ),
+                    (
+                        "IPv6",
+                        &s.ipv6_count,
+                        &s.link_local_ipv6_count,
+                        &s.ipv6_gateway_configured,
+                        &s.ipv6_dns_configured,
+                    ),
+                ] {
+                    if total.before.is_some() || total.after.is_some() {
+                        let _ = writeln!(
+                            out,
+                            "- {family} 地址 {} -> {} | 链路本地 {} -> {} | 网关 {} -> {} | DNS {} -> {}",
+                            fmt_opt(total.before),
+                            fmt_opt(total.after),
+                            fmt_opt(link.before),
+                            fmt_opt(link.after),
+                            fmt_bool_opt(gateway.before),
+                            fmt_bool_opt(gateway.after),
+                            fmt_bool_opt(dns.before),
+                            fmt_bool_opt(dns.after)
+                        );
+                    }
+                }
                 render_issues_md(&mut out, &s.issues);
             }
             Some(TopicSummary::Diagnose(s)) => {
