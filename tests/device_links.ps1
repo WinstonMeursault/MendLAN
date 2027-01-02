@@ -87,3 +87,23 @@ if ($null -ne $b.batteries[1].cycles -or $b.cycles.Count -ne 2 -or $b.issues -no
 $h=Snapshot hardware
 if ($h.physical_cores -ne 8 -or $h.logical_processors -ne 16 -or $h.memory_slots -ne 2 -or $h.memory_modules_installed -ne 1) { throw 'cpu and memory inventory' }
 if ($h.memory_modules[0].speed -ne 5600 -or $h.memory_modules[0].smbios_type -ne 34 -or $h.memory_modules[0].form_factor -ne 12) { throw 'module fields' }
+
+# DesignCapacity may exist only on Win32_Battery. Never attach it without a unique match.
+$fixture.match = $true
+function Get-CimInstance($ClassName,$Namespace) {
+    switch ($ClassName) {
+        Win32_Battery {
+            $pnp = if ($fixture.match) { 'hiddenA' } else { 'hiddenB' }
+            [pscustomobject]@{EstimatedChargeRemaining=80;PNPDeviceID=$pnp;DesignCapacity=60000}
+        }
+        BatteryStaticData { [pscustomobject]@{InstanceName='hiddenA_0';DesignedCapacity=0} }
+        BatteryFullChargedCapacity { [pscustomobject]@{InstanceName='hiddenA_0';FullChargedCapacity=48000} }
+        BatteryCycleCount { [pscustomobject]@{InstanceName='hiddenA_0';CycleCount=42} }
+        BatteryStatus { [pscustomobject]@{InstanceName='hiddenA_0';PowerOnline=$true;Voltage=11200} }
+    }
+}
+$b=Snapshot battery
+if ($b.batteries[0].design_mwh -ne 60000 -or $b.batteries[0].full_mwh -ne 48000) { throw 'single pack fallback missing' }
+$fixture.match=$false
+$b=Snapshot battery
+if ($b.batteries[0].design_mwh -gt 0) { throw 'ambiguous fallback attached' }

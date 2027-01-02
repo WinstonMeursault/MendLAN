@@ -174,6 +174,7 @@ try {
                     if ($x -eq 'BatteryCycleCount') { $sources.cycles = $values; $r.cycles = @($values.CycleCount) }
                 } catch { $issues += ($x + '_unavailable') }
             }
+            $fallbackDesign = $null
             if ($b.Count -eq 1 -and (!$r.design_mwh -or !($r.design_mwh[0] -gt 0))) {
                 $design = $b[0].DesignCapacity
                 if (!$design) {
@@ -182,7 +183,8 @@ try {
                         $design = $aggregate.GetReport().DesignCapacityInMilliwattHours
                     } catch { $design = $null }
                 }
-                if ($design -gt 0) {
+                if ($design -gt 0 -and $design -lt 4294967295) {
+                    $fallbackDesign = $design
                     $r.design_mwh = @($design)
                     $issues = @($issues | Where-Object { $_ -ne 'BatteryStaticData_unavailable' })
                 }
@@ -203,7 +205,12 @@ try {
                     } else { $partial = $true }
                 }
                 $charges = @($b | Where-Object { $_.PNPDeviceID -and ($_.PNPDeviceID + '_0') -eq $key })
-                if ($charges.Count -eq 1) { $item.charge_percent = $charges[0].EstimatedChargeRemaining }
+                if ($charges.Count -eq 1) {
+                    $item.charge_percent = $charges[0].EstimatedChargeRemaining
+                    if ($fallbackDesign -and $keys.Count -eq 1 -and @($sources.design_mwh).Count -le 1 -and !($item.design_mwh -gt 0)) {
+                        $item.design_mwh = $fallbackDesign
+                    }
+                }
                 else { $partial = $true }
                 $matched = @($status | Where-Object { $_.InstanceName -eq $key })
                 if ($matched.Count -eq 1) {
