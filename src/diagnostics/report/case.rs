@@ -345,6 +345,16 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             {
                 v.clone()
             }
+            "ipv4_count"
+            | "ipv6_count"
+            | "link_local_ipv6_count"
+            | "private_ipv4_count"
+            | "link_local_ipv4_count"
+            | "interface_count"
+                if v.is_u64() =>
+            {
+                v.clone()
+            }
             "count"
             | "id"
             | "level"
@@ -379,9 +389,6 @@ pub(super) fn facts(data: &Value, depth: usize) -> io::Result<Value> {
             | "full_uwh"
             | "design_uah"
             | "full_uah"
-            | "private_ipv4_count"
-            | "link_local_ipv4_count"
-            | "interface_count"
             | "minidump_count"
             | "code"
                 if v.is_number() =>

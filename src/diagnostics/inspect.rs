@@ -102,6 +102,30 @@ pub(super) fn label_bugchecks(data: &mut Value) {
     }
 }
 
+fn address_counts(addresses: impl Iterator<Item = std::net::IpAddr>) -> Value {
+    use std::net::IpAddr;
+    let (mut v4, mut private, mut link4, mut v6, mut link6) = (0, 0, 0, 0, 0);
+    for ip in addresses {
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+            continue;
+        }
+        match ip {
+            IpAddr::V4(addr) if !addr.is_broadcast() => {
+                v4 += 1;
+                private += i32::from(addr.is_private());
+                link4 += i32::from(addr.is_link_local());
+            }
+            IpAddr::V6(addr) => {
+                v6 += 1;
+                link6 += i32::from(addr.is_unicast_link_local());
+            }
+            _ => {}
+        }
+    }
+    json!({"ipv4_count":v4, "private_ipv4_count":private, "link_local_ipv4_count":link4,
+        "ipv6_count":v6, "link_local_ipv6_count":link6})
+}
+
 pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(25);
     if cancel() {
@@ -109,20 +133,13 @@ pub fn inspect(topic: Topic, cancel: &dyn Fn() -> bool) -> io::Result<Value> {
     }
     let mut data = if matches!(topic, Topic::Network) {
         let interfaces = if_addrs::get_if_addrs()?;
-        let private = interfaces
-            .iter()
-            .filter(|i| matches!(i.ip(),std::net::IpAddr::V4(ip) if ip.is_private()))
-            .count();
-        let local = interfaces
-            .iter()
-            .filter(|i| matches!(i.ip(),std::net::IpAddr::V4(ip) if ip.is_link_local()))
-            .count();
+        let mut network = address_counts(interfaces.iter().map(|i| i.ip()));
         let count = interfaces
             .iter()
             .map(|i| &i.name)
             .collect::<std::collections::BTreeSet<_>>()
             .len();
-        let mut network = json!({"private_ipv4_count":private,"link_local_ipv4_count":local,"interface_count":count});
+        network["interface_count"] = json!(count);
         #[cfg(windows)]
         match windows(topic, false, deadline, cancel) {
             Ok(config) => {
@@ -293,6 +310,32 @@ pub(super) fn windows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_totals_exclude_loopback_and_non_host_addresses() {
+        let ips = [
+            "127.0.0.1",
+            "::1",
+            "::",
+            "0.0.0.0",
+            "224.0.0.1",
+            "ff02::1",
+            "255.255.255.255",
+            "169.254.1.1",
+            "192.168.0.5",
+            "192.0.2.1",
+            "fe80::1",
+            "fd00::1",
+            "2001:db8::1",
+        ];
+        assert_eq!(
+            address_counts(ips.iter().map(|ip| ip.parse().unwrap())),
+            json!({
+                "ipv4_count":3,"private_ipv4_count":1,"link_local_ipv4_count":1,
+                "ipv6_count":3,"link_local_ipv6_count":1
+            })
+        );
+    }
     #[test]
     fn optional_provider_timeout_preserves_volumes() {
         let mut data = json!({"volumes":[{"bytes":123}]});
