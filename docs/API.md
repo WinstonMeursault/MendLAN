@@ -1,10 +1,10 @@
-# MendLAN v1.7.0 CLI and session API
+# MendLAN v1.8.0 CLI and session API
 
 [English guide](../README.md) | [中文 API](API.zh-CN.md)
 
 This reference covers the public executable, interactive inputs and JSON output. The owner's loopback HTTP interface is private. For a first connection see the [quick start](../README.md#first-session).
 
-[Syntax](#syntax) / [Pairing](#pair) / [Diagnostics](#read) / [Logs](#logs) / [Session](#session) / [Approvals](#approve) / [Files](#files) / [Results](#results) / [MCP](#mcp) / [Monitor](#monitor)
+[Syntax](#syntax) / [Pairing](#pair) / [Diagnostics](#read) / [Logs](#logs) / [Session](#session) / [Approvals](#approve) / [Files](#files) / [Results](#results) / [MCP](#mcp) / [Monitor](#monitor) / [Incidents](#incident)
 
 <a id="syntax"></a>
 
@@ -69,6 +69,7 @@ mendlan serve ADDRESS [--announce]
 mendlan connect ADDRESS [--hours H] [--format summary|markdown]
 mendlan report INPUT [--format summary|markdown]
 mendlan diff BEFORE AFTER [--format summary|markdown]
+mendlan incident --at TIME [--minutes M] [--input PATH] [--format summary|markdown]
 mendlan inspect TOPIC
 ```
 
@@ -342,6 +343,7 @@ mendlan ctl SESSION logs --around TIME [--minutes M] [FILTERS]
 FILTERS = [--level LEVEL] [--channel CHANNEL] [--source NAME] [--id N[,N...]] [--limit N]
 mendlan ctl SESSION logs-next ID
 mendlan ctl SESSION report IDS
+mendlan ctl SESSION incident --at TIME [--minutes M] --ids IDS
 mendlan ctl SESSION diff --before IDS --after IDS
 mendlan ctl SESSION task ID
 mendlan ctl SESSION cancel ID
@@ -381,6 +383,7 @@ The server implements [MCP initialization](https://modelcontextprotocol.io/speci
 | `logs` | `mendlan_logs` | `{"hours":24,"level":"warning","channel":"system","limit":10}` |
 | `logs-next ID` | `mendlan_logs_next` | `{"id":3}` |
 | `report IDS` | `mendlan_report` | `{"ids":[1,2,3]}` |
+| `incident --at TIME --ids IDS` | `mendlan_incident` | `{"at":"2026-12-30T21:30:00+08:00","minutes":15,"ids":[1,2,3]}` |
 | `diff --before IDS --after IDS` | `mendlan_diff` | `{"before":[1,2],"after":[4,5]}` |
 | `task ID` | `mendlan_task` | `{"id":1}` |
 | `cancel ID` | `mendlan_cancel` | `{"id":1}` |
@@ -418,3 +421,21 @@ To align events, start `mendlan join ADDRESS --save case.jsonl`. After monitorin
 - `cpu_percent` and `gpu_percent` are utilization percentages. `memory_used_bytes` subtracts available memory from total. macOS subtracts free memory and includes caches. `disk_mb_per_second` uses the first disk and native iostat MB/s on macOS. Windows and Linux use system disk counters in millions of bytes per second.
 - `gpu_provider` is ioreg, nvidia-smi, amdgpu or none. macOS reads available GPU utilization and omits shared memory from dedicated VRAM. Windows and Linux try GPU 0 through the NVIDIA utility at a fixed system path. Linux can use the first available AMD GPU when that utility is absent. `vram_used_bytes` is bytes, `gpu_temp_c` degrees Celsius and `gpu_power_w` watts. AMD APU power may include the CPU. Missing readings are never inferred.
 - Markdown uses one cell per interval and scales each line independently. × indicates missing data and ◆ marks recorded events. JSON summaries include `performance_timeline` at the top level or in the corresponding session record. Read min, max, peak_utc (first peak sample start) and missing under metrics. gap_slots and event slot are zero-based. UTC slots include their start and exclude their end. Up to 64 events are listed. Check events_truncated. Coincidence cannot establish cause.
+
+
+<a id="incident"></a>
+
+## 11. Incident timeline
+
+Since v1.8, supply an RFC 3339 timestamp with Z or an explicit UTC offset. The window spans 1–1440 minutes on each side (default 15). It includes the start and excludes the end. Both UTC boundaries must fall in years 1970–9998. Confirm the offset with the owner, especially near daylight saving changes.
+
+```sh
+mendlan incident --at 2026-12-30T21:30:00+08:00 --minutes 15
+mendlan incident --at 2026-12-30T21:30:00+08:00 --input visit.jsonl --format markdown
+mendlan ctl SESSION incident --at 2026-12-30T21:30:00+08:00 --ids 1,2,3
+```
+
+- Local output defaults to filtered JSON (`--format summary`). Markdown is in Chinese. Without an input file this reads local system or kernel warnings and higher, boot time and crash metadata. Windows also queries application IDs 1000, 1001 and 1002 at info or higher. Each channel returns the latest 20 entries. For partial_page narrow the window or request subsequent pages in a session. No log text or dump contents are requested. Historical performance requires an existing recording.
+- `--input PATH` reads only one redacted checkup bundle or JSONL from `join --save` or `session --save`. The same regular file, 8 MiB, single-session and sensitive field checks as diff apply. No stdin, raw reports or standalone monitor JSON. Findings without a timeline supply only their latest times. A file modification time may differ from the crash time.
+- Operator v1.8 `ctl incident` and `mendlan_incident` return JSON from finished tasks in the current session. Supply at, optional minutes and a nonempty ids array of unique integers from 1 to 32. First query logs with around, continuing as needed. Include existing diagnose, crash, system and monitor tasks. Other tasks are ignored. Select at least one relevant task. No new collection or path access. The same approval, revocation, error and size limits as report apply. Replace example IDs with actual task IDs.
+- Inspect `coverage` for task sources, status, limited windows, truncation, gaps or denials. The UTC-sorted `timeline` includes task, kind, category and signed offset_ms relative to the incident. Samples use recorded offsets. Nested sample.offset_ms is relative to monitor start. latest_only indicates a last-known time. observations counts matching observations, including possible duplicates across sources. The nearest 64 are retained with truncated set when more exist. Empty results do not exclude faults. Timing alone cannot establish cause.
