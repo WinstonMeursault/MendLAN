@@ -115,6 +115,20 @@ enum Action {
         #[arg(long, value_enum, default_value = "markdown")]
         format: Format,
     },
+    /// Align event indexes, crashes and existing samples around an RFC3339 timestamp
+    Incident {
+        /// Incident timestamp with Z or an explicit UTC offset
+        #[arg(long)]
+        at: String,
+        /// Minutes before and after the incident
+        #[arg(long,default_value_t=15,value_parser=clap::value_parser!(u16).range(1..=1440))]
+        minutes: u16,
+        /// Analyze a saved JSONL or bundle without probing this computer
+        #[arg(long)]
+        input: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "summary")]
+        format: Format,
+    },
     /// Compare two redacted checkup bundles or join --save JSONL files
     Diff {
         before: PathBuf,
@@ -257,6 +271,12 @@ fn main() -> io::Result<()> {
         Action::Download { address, path } => files::run(address, &path, true, false)?,
         Action::Checkup { export } => report::offline::run(export.as_deref())?,
         Action::Report { input, format } => report::convert(&input, format)?,
+        Action::Incident {
+            at,
+            minutes,
+            input,
+            format,
+        } => report::incident::run(&at, minutes, input.as_deref(), format)?,
         Action::Diff {
             before,
             after,

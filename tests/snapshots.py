@@ -26,3 +26,14 @@ for topic in ["system", "hardware", "drivers", "disk", "battery", "performance",
         assert '"' + key + '"' not in p.stdout.decode().lower()
     print(topic, result.get("issue", "ok"), result.get("issues", []))
 assert subprocess.run([exe, "inspect", "shell"], capture_output=True).returncode != 0
+
+# Exercise the live path without printing log records or device details.
+p = subprocess.run([exe, "incident", "--at", "2026-01-01T08:15:00+08:00", "--minutes", "1"],
+                   capture_output=True, timeout=110, check=True)
+incident = json.loads(p.stdout)
+assert incident["at"] == "2026-01-01T00:15:00Z"
+assert len(incident["timeline"]) <= 64
+assert {r["kind"] for r in incident["coverage"]} == {"system", "crash", "logs"}
+assert sum(r["kind"] == "logs" for r in incident["coverage"]) == (2 if sys.platform == "win32" else 1)
+for key in ("message", "session", "next_cursor", "hostname", "path", "serial"):
+    assert '"' + key + '"' not in p.stdout.decode().lower()
